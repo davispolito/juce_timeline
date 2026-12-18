@@ -12,6 +12,8 @@
 
 #include <cstdint>
 
+#include "SequenceTransport.h"
+
 class SequenceLayerManager;
 class TimeCueManager;
 class TimeCue;
@@ -61,7 +63,9 @@ public:
 
 	double sampleRate;
 
-	bool isSeeking;
+	// Written by the message thread while it delivers a time change, read by whichever
+	// thread moves the playhead (the Sequence thread or the tick).
+	std::atomic<bool> isSeeking;
 	enum class TimeChangeKind { Automatic, Playback, Seek, Loop, Cue };
 	struct TimeChange
 	{
@@ -93,6 +97,63 @@ public:
 	bool isBeingEdited;
 
 	CriticalSection sequenceTimeLock;
+
+	// Tick-driven mode (cmixer). Off by default: the Sequence then plays on its own thread
+	// (run) as it always did, and nothing below is used.
+	//
+	// When on, a change of play state starts no thread. A clock outside the Sequence calls
+	// advanceToOutputFrame once per output frame, from one thread (a real-time thread: the
+	// call takes no lock it could wait on, allocates nothing and posts no message). The
+	// message thread picks the new position up from a flag, on a timer of its own, and
+	// then notifies the listeners that stay there (layers, cues, the editor).
+	//
+	// The owner of that clock must stop calling before the Sequence is cleared or deleted.
+
+	/** Message thread. Switching while the Sequence plays hands playback over at the
+		current position. */
+	void setTickDriven(bool shouldBeTickDriven);
+	bool isTickDriven() const noexcept { return tickDriven.load(); }
+
+	/** Message thread. Declared for the audio and timecode clocks; until those exist every
+		source is advanced from the tick's own count. */
+	void setClockSource(SequenceClockSource source);
+
+	/** What one call of advanceToOutputFrame did. Frames are sequence frames
+		(SequenceTransport.h); seconds = frame / framesPerSecond. */
+	struct TickAdvance
+	{
+		bool tickDriven = false;   // false: the Sequence is thread-driven and the call did nothing
+		bool playing = false;
+		bool reanchored = false;   // this call took a new anchor: play, seek, cue, fps or speed change
+		bool moved = false;        // the position changed on this call
+		bool looped = false;       // it wrapped at an end (loop on)
+		bool finished = false;     // it reached an end (loop off); said once
+		std::int64_t previousFrame = 0, frame = 0;
+		double previousSeconds = 0.0, seconds = 0.0;
+		double framesPerSecond = 1.0;
+		std::uint64_t revision = 0;
+		SequenceClockSource source = SequenceClockSource::Tick;
+	};
+
+	/** The tick's thread only; in place of one turn of the loop in run(). The position is
+		worked out in whole numbers from the anchor: one sequence frame per
+		outputFramesPerSecond / fps output frames. Stores currentTime, reports loop and end
+		to the caller, and sets a flag for the message thread. Never waits: if the message
+		thread happens to hold a lock on currentTime, the store is made on a later call. */
+	TickAdvance advanceToOutputFrame(std::int64_t outputFrame, int outputFramesPerSecond = 60);
+
+	/** Message thread. Notifies listeners of what the tick did since the last call: one time
+		change for all frames gone by (a Loop change if it wrapped), then the finish trigger if
+		it reached the end. Called by the Sequence's own timer while it plays; may also be
+		called directly. Returns whether there was anything to deliver. */
+	bool deliverTickUpdates();
+	int tickDeliveryRate = 60;   // calls per second by the Sequence's timer; 0: no timer, the owner of the tick calls
+
+	/** Any thread, never waits. The state and source last requested and the anchor as the
+		tick stamped it. False when the read collided with a write (try again later). */
+	bool tryGetTransportRecord(SequenceTransportRecord& record) const noexcept { return transport.tryRead(record); }
+
+	SequenceTransport transport;
 
 	virtual void clearItem() override;
 
@@ -179,5 +240,39 @@ public:
 	void deliverTimeChange(const TimeChange&);
 	const TimeChange* pendingTimeChange = nullptr;
 	const TimeChange* deliveredTimeChange = nullptr;
+
+	// Tick-driven mode, internals.
+	std::atomic<bool> tickDriven { false };
+	std::atomic<bool> tickUpdatePending { false };   // set by the tick, cleared by deliverTickUpdates
+
+	// Writes the transport record from the parameters. reanchor: the position was set from
+	// outside the tick, so the tick must count from it anew.
+	void publishTransport(bool reanchor);
+	SequenceTransportRecord requestedTransport;       // the record last published; under sequenceTimeLock
+
+	bool storeTickTime(double seconds, std::uint64_t revision);
+
+	struct TickState   // the tick's thread only
+	{
+		SequenceTransportRecord record;   // the last consistent read
+		SequenceTickPosition position;    // anchor and position; what the tick publishes
+		std::int64_t elapsed = 0;         // sequence frames counted from the anchor
+		bool hasAnchor = false;
+		bool finished = false;            // at the end with loop off, until the next anchor
+		bool storePending = false;        // currentTime could not be stored without waiting
+	};
+	TickState tick;
+
+	struct TickDelivery   // the message thread only
+	{
+		std::uint64_t revision = 0, loops = 0, finishes = 0;
+		double seconds = 0.0;
+		bool hasDelivered = false;
+	};
+	TickDelivery tickDelivered;
+
+	class TickDeliveryTimer;
+	std::unique_ptr<TickDeliveryTimer> tickDeliveryTimer;
+	void startTickDelivery();
 
 };

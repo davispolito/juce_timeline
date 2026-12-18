@@ -12,6 +12,28 @@
 #include "Sequence.h"
 #include "SequencePlaybackClock.h"
 
+// Tick-driven mode: the message thread's own pace for picking up what the tick did.
+class Sequence::TickDeliveryTimer :
+	public Timer
+{
+public:
+	TickDeliveryTimer(Sequence& s) : sequence(s) {}
+
+	void timerCallback() override
+	{
+		WeakReference<ControllableContainer> safeSequence(&sequence);
+		const bool delivered = sequence.deliverTickUpdates();
+		if (safeSequence == nullptr) return;   // a listener removed the sequence, and this timer with it
+
+		// Keep going a little after playback stops: the tick may be finishing a call.
+		if (delivered || (sequence.isTickDriven() && sequence.isPlaying->boolValue())) idleCalls = 0;
+		else if (++idleCalls > 10) stopTimer();
+	}
+
+	Sequence& sequence;
+	int idleCalls = 0;
+};
+
 Sequence::Sequence() :
 	BaseItem("Sequence", true),
 	Thread("Sequence"),
@@ -110,6 +132,7 @@ void Sequence::clearItem()
 
 	setAudioDeviceManager(nullptr);
 
+	tickDeliveryTimer.reset();
 	stopThread(500);
 
 	//if(!Engine::mainEngine->isClearing) stopTrigger->trigger();
@@ -127,7 +150,8 @@ void Sequence::setCurrentTime(double time, bool forceOverPlaying, bool seekMode,
             kind = !seekMode && getCurrentThreadId() == getThreadId() ? TimeChangeKind::Playback : TimeChangeKind::Seek;
         const double previousValue = currentTime->doubleValue();
         // Playback ticks preserve the clock anchor; external position changes reset it.
-        if (getCurrentThreadId() != getThreadId())
+        const bool externalChange = getCurrentThreadId() != getThreadId();
+        if (externalChange)
         {
             millisAtSetTime = Time::getMillisecondCounterHiRes();
             ++playbackClockRevision;
@@ -139,6 +163,8 @@ void Sequence::setCurrentTime(double time, bool forceOverPlaying, bool seekMode,
             if (!isPlaying->boolValue() || seekMode || forceOverPlaying) currentTime->setValue(time, true, true);
         }
         else currentTime->setValue(time, true);
+        // Tick-driven: the tick counts on from the position just stored.
+        if (externalChange && tickDriven.load()) publishTransport(true);
         const double nextValue = currentTime->doubleValue();
         // Forced seeks must reach audio listeners even when the displayed time is
         // unchanged (the audio transport may already have advanced independently).
@@ -191,6 +217,7 @@ void Sequence::parameterValueChangedWithValue(Parameter* p, const var& value)
 		hiResAudioTime = change.currentTime;
 		millisAtSetTime = Time::getMillisecondCounterHiRes();
 		++playbackClockRevision;
+		if (tickDriven.load()) publishTransport(true);
 		const auto mode = evaluateOnSeek->getValueDataAsEnum<EvaluateMode>();
 		change.evaluateSkippedData = mode == ALWAYS || (mode == ONLY_PLAYING && change.playing)
 			|| (mode == ONLY_NOT_PLAYING && !change.playing);
@@ -480,7 +507,8 @@ void Sequence::onContainerParameterChangedInternal(Parameter* p)
 		}
 
 		if ((!isPlaying->boolValue() || isSeeking) && timeIsDrivenByAudio()) hiResAudioTime = currentTime->floatValue();
-		else if (getCurrentThreadId() != getThreadId()
+		else if (!tickDriven.load() // every position set from outside the tick publishes its own anchor
+			&& getCurrentThreadId() != getThreadId()
 			&& (!deliveredTimeChange || deliveredTimeChange->kind != TimeChangeKind::Playback))
 		{
 			GenericScopedLock lock(sequenceTimeLock);
@@ -552,8 +580,22 @@ void Sequence::onContainerParameterChangedInternal(Parameter* p)
 			}
 
 			prevTime = currentTime->floatValue();
-			if (!isThreadRunning()) startThread();
+			if (tickDriven.load())
+			{
+				// No thread: the tick moves the playhead (advanceToOutputFrame). It stores
+				// currentTime directly, so mark it changed here as Parameter::setValue would.
+				{
+					const SpinLock::ScopedLockType valueLock(currentTime->valueSetLock);
+					currentTime->isOverriden = true;
+				}
+				followViewRange = viewEndTime->floatValue() - viewStartTime->floatValue();
+				startTickDelivery();
+			}
+			else if (!isThreadRunning()) startThread();
 		}
+
+		// Starting to play is a new anchor: the tick counts from the first frame it sees it.
+		if (tickDriven.load()) publishTransport(isPlaying->boolValue());
 
 		sequenceListeners.call(&SequenceListener::sequencePlayStateChanged, this);
 		sequenceNotifier.addMessage(new SequenceEvent(SequenceEvent::PLAY_STATE_CHANGED, this));
@@ -588,6 +630,9 @@ void Sequence::onContainerParameterChangedInternal(Parameter* p)
 		totalTime->setValue(totalTime->floatValue()); //force update
 		setCurrentTime(currentTime->floatValue()); //force update
 	}
+
+	// The time and speed changes above publish through setCurrentTime.
+	if ((p == loopParam || p == totalTime) && tickDriven.load()) publishTransport(false);
 }
 
 void Sequence::onContainerTriggerTriggered(Trigger* t)
@@ -766,6 +811,289 @@ void Sequence::run()
 		if (millisToWait > 0)
 			wait(jmax(1, static_cast<int>(std::floor(millisToWait))));
 	}
+}
+
+//==============================================================================
+// Tick-driven mode. See Sequence.h and SequenceTransport.h.
+
+void Sequence::setTickDriven(bool shouldBeTickDriven)
+{
+	if (tickDriven.load() == shouldBeTickDriven) return;
+
+	if (shouldBeTickDriven)
+	{
+		signalThreadShouldExit();
+		notify();
+		if (getCurrentThreadId() != getThreadId()) waitForThreadToExit(300);
+
+		{
+			// The record and the switch together, so that no seek falls between the two.
+			const ScopedLock lock(sequenceTimeLock);
+			publishTransport(true);
+			tickDriven.store(true);
+		}
+
+		tickDelivered = TickDelivery();
+		tickUpdatePending.store(false);
+		if (isPlaying->boolValue())
+		{
+			followViewRange = viewEndTime->floatValue() - viewStartTime->floatValue();
+			startTickDelivery();
+		}
+	}
+	else
+	{
+		tickDriven.store(false);
+		if (tickDeliveryTimer != nullptr) tickDeliveryTimer->stopTimer();
+		if (isPlaying->boolValue() && !isThreadRunning())
+		{
+			prevTime = currentTime->floatValue();
+			startThread();
+		}
+	}
+}
+
+void Sequence::setClockSource(SequenceClockSource source)
+{
+	const ScopedLock lock(sequenceTimeLock);
+	if (requestedTransport.source == source) return;
+	requestedTransport.source = source;
+	if (tickDriven.load()) publishTransport(false);
+}
+
+void Sequence::publishTransport(bool reanchor)
+{
+	const ScopedLock lock(sequenceTimeLock);
+	SequenceTransportRecord record = requestedTransport;
+
+	const int framesPerSecond = jmax(1, fps->intValue());
+	const double speed = playSpeed->doubleValue();
+	// Another fps or speed is another grid: the frame numbers of the old one mean nothing in it.
+	if (framesPerSecond != record.anchor.fps || speed != record.anchor.speed) reanchor = true;
+	record.anchor.fps = framesPerSecond;
+	record.anchor.speed = speed;
+
+	const double steps = record.anchor.stepsPerSecond();
+	record.state.playing = isPlaying->boolValue();
+	record.state.loop = loopParam->boolValue();
+	record.state.totalFrames = SequenceTransportAnchor::frameForSeconds(totalTime->doubleValue(), steps);
+
+	if (reanchor)
+	{
+		++record.anchor.revision;
+		record.anchor.sequenceFrame = SequenceTransportAnchor::frameForSeconds(currentTime->doubleValue(), steps);
+	}
+	record.anchor.outputFrame = SequenceTransportAnchor::notStamped;   // the tick stamps its own copy
+
+	requestedTransport = record;
+	transport.publishRequested(record);
+}
+
+void Sequence::startTickDelivery()
+{
+	if (!MessageManager::existsAndIsCurrentThread())
+	{
+		WeakReference<ControllableContainer> safeThis(this);
+		MessageManager::callAsync([safeThis]()
+		{
+			if (auto* sequence = dynamic_cast<Sequence*>(safeThis.get()); sequence && !sequence->isClearing)
+				sequence->startTickDelivery();
+		});
+		return;
+	}
+
+	if (tickDeliveryRate <= 0) return;   // the owner of the tick calls deliverTickUpdates itself
+	if (tickDeliveryTimer == nullptr) tickDeliveryTimer.reset(new TickDeliveryTimer(*this));
+	tickDeliveryTimer->idleCalls = 0;
+	if (!tickDeliveryTimer->isTimerRunning()) tickDeliveryTimer->startTimerHz(jmax(1, tickDeliveryRate));
+}
+
+bool Sequence::storeTickTime(double seconds, std::uint64_t revision)
+{
+	// The tick's thread: try, never wait. A seek holds sequenceTimeLock while it stores its
+	// position and publishes the new revision, so under the lock either the seek has not
+	// happened yet or its revision shows and this frame, counted before it, is dropped.
+	const ScopedTryLock timeLock(sequenceTimeLock);
+	if (!timeLock.isLocked()) return false;
+	if (requestedTransport.anchor.revision != revision) return true;
+
+	// What Parameter::setValue does for a number, without waiting for the value lock and
+	// without the snap to unitSteps (`seconds` is on the grid already).
+	const SpinLock::ScopedTryLockType valueLock(currentTime->valueSetLock);
+	if (!valueLock.isLocked()) return false;
+	currentTime->lastValue = currentTime->value;
+	currentTime->value = seconds;
+	targetTime = seconds;
+	return true;
+}
+
+Sequence::TickAdvance Sequence::advanceToOutputFrame(std::int64_t outputFrame, int outputFramesPerSecond)
+{
+	TickAdvance result;
+	if (!tickDriven.load()) return result;
+	result.tickDriven = true;
+
+	// The record as last published. A read that collides with a write is not retried:
+	// this call goes on with the copy it has, and the next call reads again.
+	transport.tryReadRequested(tick.record);
+	const SequenceTransportRecord& record = tick.record;
+	SequenceTickPosition& position = tick.position;
+	bool changed = false;
+
+	if (!tick.hasAnchor || record.anchor.revision != position.anchor.revision)
+	{
+		// A new anchor from outside: the count starts at this output frame. The thread that
+		// set it has stored its position in currentTime itself.
+		position.anchor = record.anchor;
+		position.anchor.outputFrame = outputFrame;
+		position.sequenceFrame = record.anchor.sequenceFrame;
+		position.seconds = position.anchor.secondsForFrame(position.sequenceFrame);
+		position.loops = 0;
+		position.finishes = 0;
+		tick.elapsed = 0;
+		tick.hasAnchor = true;
+		tick.finished = false;
+		tick.storePending = false;
+		result.reanchored = true;
+		changed = true;
+	}
+	else if (outputFrame < position.anchor.outputFrame)
+	{
+		// The caller's count started again: go on from where the sequence is.
+		position.anchor.outputFrame = outputFrame;
+		position.anchor.sequenceFrame = position.sequenceFrame;
+		tick.elapsed = 0;
+		changed = true;
+	}
+
+	const SequenceTransportAnchor& anchor = position.anchor;
+	const double steps = anchor.stepsPerSecond();
+	result.playing = record.state.playing;
+	result.revision = anchor.revision;
+	result.source = record.source;
+	result.framesPerSecond = steps;
+	result.previousFrame = result.frame = position.sequenceFrame;
+	result.previousSeconds = result.seconds = position.seconds;
+
+	const int direction = anchor.direction();
+	const std::int64_t elapsed = SequenceTransportAnchor::framesElapsed(outputFrame - anchor.outputFrame, anchor.fps, outputFramesPerSecond);
+
+	if (record.state.playing && !tick.finished && direction != 0 && elapsed > tick.elapsed)
+	{
+		// A new sequence frame. What follows is the body of the loop in run(), in frames.
+		tick.elapsed = elapsed;
+		const std::int64_t total = jmax<std::int64_t>(0, record.state.totalFrames);
+		const std::int64_t counted = anchor.sequenceFrame + direction * elapsed;
+		std::int64_t frame = counted;
+		bool store = true;
+
+		if (record.state.loop)
+		{
+			if (total == 0) frame = 0;
+			else if (direction > 0 && frame >= total)
+			{
+				frame %= total;
+				result.looped = true;
+			}
+			else if (direction < 0 && frame <= 0)
+			{
+				frame %= total;
+				if (frame <= 0) frame += total;
+				result.looped = true;
+			}
+			// A looping sequence does not show the end point it is about to leave.
+			else store = frame > 0 && frame < total;
+		}
+		else
+		{
+			frame = jlimit<std::int64_t>(0, total, frame);
+			result.finished = direction > 0 ? frame >= total : frame <= 0;
+		}
+
+		// After a wrap or a stop at an end the count goes on from the new position. The
+		// anchor's output frame stays, so no fraction of a frame is lost at a loop.
+		position.anchor.sequenceFrame += frame - counted;
+
+		const double seconds = SequenceTransportAnchor::secondsForFrame(frame, steps);
+		result.moved = frame != position.sequenceFrame;
+		result.frame = frame;
+		result.seconds = seconds;
+		position.sequenceFrame = frame;
+		position.seconds = seconds;
+		if (result.looped) ++position.loops;
+		if (result.finished)
+		{
+			tick.finished = true;
+			++position.finishes;
+		}
+
+		// As on the Sequence thread: no store while the message thread delivers a seek,
+		// except for the jump of a loop.
+		if (store && (result.looped || !isSeeking.load()))
+			tick.storePending = !storeTickTime(seconds, anchor.revision);
+		changed = true;
+	}
+	else if (tick.storePending)
+	{
+		tick.storePending = !storeTickTime(position.seconds, anchor.revision);
+	}
+
+	if (changed) transport.publishTaken(position);
+	// One flag however many frames go by before the message thread looks. No message is posted.
+	if (result.moved || result.looped || result.finished) tickUpdatePending.store(true);
+	return result;
+}
+
+bool Sequence::deliverTickUpdates()
+{
+	if (!tickDriven.load() || !tickUpdatePending.exchange(false)) return false;
+
+	const SequenceTickPosition position = transport.readTaken();
+	std::uint64_t requestedRevision;
+	double anchorSeconds;
+	{
+		const ScopedLock lock(sequenceTimeLock);
+		requestedRevision = requestedTransport.anchor.revision;
+		anchorSeconds = requestedTransport.anchor.secondsForFrame(requestedTransport.anchor.sequenceFrame);
+	}
+	// A seek made after the tick reached this position: the seek has notified for itself,
+	// and the tick will count from it on its next call.
+	if (position.anchor.revision != requestedRevision) return false;
+
+	const bool sameAnchor = tickDelivered.hasDelivered && tickDelivered.revision == position.anchor.revision;
+	const double previous = sameAnchor ? tickDelivered.seconds : anchorSeconds;
+	const bool looped = position.loops != (sameAnchor ? tickDelivered.loops : 0);
+	const bool finished = position.finishes != (sameAnchor ? tickDelivered.finishes : 0);
+	// Commit before consequences, which may seek.
+	tickDelivered.revision = position.anchor.revision;
+	tickDelivered.loops = position.loops;
+	tickDelivered.finishes = position.finishes;
+	tickDelivered.seconds = position.seconds;
+	tickDelivered.hasDelivered = true;
+
+	WeakReference<ControllableContainer> safeThis(this);
+	if (looped || position.seconds != previous)
+	{
+		// One change for all the frames since the last call, as a Sequence thread that
+		// woke late makes one change for the frames it skipped.
+		const auto mode = evaluateOnSeek->getValueDataAsEnum<EvaluateMode>();
+		const bool playing = isPlaying->boolValue();
+		const TimeChange change { previous, position.seconds, looped ? TimeChangeKind::Loop : TimeChangeKind::Playback, playing,
+			mode == ALWAYS || (mode == ONLY_PLAYING && playing) || (mode == ONLY_NOT_PLAYING && !playing), transportRevision.load() };
+		deliverTimeChange(change);
+		if (safeThis == nullptr) return true;
+	}
+
+	if (finished && tickDriven.load() && !isClearing)
+	{
+		bool stillThere;
+		{
+			const ScopedLock lock(sequenceTimeLock);
+			stillThere = requestedTransport.anchor.revision == position.anchor.revision;   // no listener has seeked away from the end
+		}
+		if (stillThere) finishTrigger->trigger();
+	}
+	return true;
 }
 
 void Sequence::fileLoaded()
