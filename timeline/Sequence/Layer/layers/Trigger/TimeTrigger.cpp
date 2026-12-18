@@ -8,8 +8,28 @@
   ==============================================================================
 */
 
+namespace
+{
+	std::atomic<TimeTrigger::TickEdgeClassifier> tickEdgeClassifier { nullptr };
+	std::atomic<void*> tickEdgeClassifierContext { nullptr };
+}
+
+void TimeTrigger::setTickEdgeClassifier(TickEdgeClassifier classifier, void* context)
+{
+	tickEdgeClassifier.store(nullptr);
+	tickEdgeClassifierContext.store(context);
+	tickEdgeClassifier.store(classifier);
+}
+
+std::uint64_t TimeTrigger::getTickEdgeToken()
+{
+	const TickEdgeClassifier classifier = tickEdgeClassifier.load();
+	return classifier != nullptr ? classifier(*this, tickEdgeClassifierContext.load()) : 0;
+}
+
 TimeTrigger::TimeTrigger(StringRef name) :
-	BaseItem(name)
+	BaseItem(name),
+	tickId(nextSequenceTickId())
 {
 
 	setHasCustomColor(true);

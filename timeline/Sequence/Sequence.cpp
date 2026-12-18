@@ -119,6 +119,10 @@ Sequence::Sequence() :
 
 	listUISize->setValue(30);
 	listUISize->isSavable = false;
+
+	tickNode = std::make_shared<SequenceTickNode>();
+	tickNode->id = nextSequenceTickId();
+	tickNode->sequence.store(this);
 }
 
 Sequence::~Sequence()
@@ -131,6 +135,16 @@ void Sequence::clearItem()
 	BaseItem::clearItem();
 
 	setAudioDeviceManager(nullptr);
+
+	if (tickDriver != nullptr) tickDriver->removeSequence(this);
+
+	// The tick lets go of this Sequence: a walk that started before the store may still be
+	// inside it, one that starts after it finds nothing.
+	if (tickNode != nullptr)
+	{
+		tickNode->sequence.store(nullptr);
+		SequenceTickEpoch::waitUntilQuiescent();
+	}
 
 	tickDeliveryTimer.reset();
 	stopThread(500);
@@ -164,7 +178,11 @@ void Sequence::setCurrentTime(double time, bool forceOverPlaying, bool seekMode,
         }
         else currentTime->setValue(time, true);
         // Tick-driven: the tick counts on from the position just stored.
-        if (externalChange && tickDriven.load()) publishTransport(true);
+        if (externalChange && tickDriven.load())
+        {
+            if (currentTime->doubleValue() != previousValue) ++tickSeekMoves;
+            publishTransport(true);
+        }
         const double nextValue = currentTime->doubleValue();
         // Forced seeks must reach audio listeners even when the displayed time is
         // unchanged (the audio transport may already have advanced independently).
@@ -217,12 +235,24 @@ void Sequence::parameterValueChangedWithValue(Parameter* p, const var& value)
 		hiResAudioTime = change.currentTime;
 		millisAtSetTime = Time::getMillisecondCounterHiRes();
 		++playbackClockRevision;
-		if (tickDriven.load()) publishTransport(true);
+		if (tickDriven.load())
+		{
+			if (change.currentTime != change.previousTime) ++tickSeekMoves;
+			publishTransport(true);
+		}
 		const auto mode = evaluateOnSeek->getValueDataAsEnum<EvaluateMode>();
 		change.evaluateSkippedData = mode == ALWAYS || (mode == ONLY_PLAYING && change.playing)
 			|| (mode == ONLY_NOT_PLAYING && !change.playing);
 	}
 	WeakReference<ControllableContainer> safeThis(this);
+	// Tick-driven: what the tick fired before this seek is dispatched first, and what it
+	// still queues for the old anchor is dropped.
+	if (tickDriven.load() && !change.fromTick
+		&& change.kind != TimeChangeKind::Playback && change.kind != TimeChangeKind::Loop)
+	{
+		tickSeekBarrier();
+		if (safeThis == nullptr) return;
+	}
 	const auto* previous = deliveredTimeChange;
 	const bool previousSeeking = isSeeking;
 	deliveredTimeChange = &change;
@@ -488,7 +518,7 @@ void Sequence::onContainerParameterChangedInternal(Parameter* p)
 {
 	if (p == enabled)
 	{
-
+		if (tickDriven.load()) republishTickLists();
 	}
 	else if (p == currentTime)
 	{
@@ -582,6 +612,10 @@ void Sequence::onContainerParameterChangedInternal(Parameter* p)
 			prevTime = currentTime->floatValue();
 			if (tickDriven.load())
 			{
+				{
+					const ScopedLock lock(sequenceTimeLock);
+					++tickPlayStarts;
+				}
 				// No thread: the tick moves the playhead (advanceToOutputFrame). It stores
 				// currentTime directly, so mark it changed here as Parameter::setValue would.
 				{
@@ -834,7 +868,9 @@ void Sequence::setTickDriven(bool shouldBeTickDriven)
 		}
 
 		tickDelivered = TickDelivery();
+		tickDelivered.jumps = transport.readTaken().jumps;
 		tickUpdatePending.store(false);
+		republishTickLists();
 		if (isPlaying->boolValue())
 		{
 			followViewRange = viewEndTime->floatValue() - viewStartTime->floatValue();
@@ -844,6 +880,11 @@ void Sequence::setTickDriven(bool shouldBeTickDriven)
 	else
 	{
 		tickDriven.store(false);
+		nestedPlayHolders.clear();
+		{
+			const ScopedLock lock(sequenceTimeLock);
+			playingForParent = false;
+		}
 		if (tickDeliveryTimer != nullptr) tickDeliveryTimer->stopTimer();
 		if (isPlaying->boolValue() && !isThreadRunning())
 		{
@@ -875,6 +916,9 @@ void Sequence::publishTransport(bool reanchor)
 
 	const double steps = record.anchor.stepsPerSecond();
 	record.state.playing = isPlaying->boolValue();
+	record.state.nested = playingForParent;
+	record.state.playStarts = tickPlayStarts;
+	record.state.seekMoves = tickSeekMoves;
 	record.state.loop = loopParam->boolValue();
 	record.state.totalFrames = SequenceTransportAnchor::frameForSeconds(totalTime->doubleValue(), steps);
 
@@ -902,6 +946,7 @@ void Sequence::startTickDelivery()
 		return;
 	}
 
+	if (tickDriver != nullptr) { tickDriver->startDelivery(); return; }   // the driver delivers for all its Sequences
 	if (tickDeliveryRate <= 0) return;   // the owner of the tick calls deliverTickUpdates itself
 	if (tickDeliveryTimer == nullptr) tickDeliveryTimer.reset(new TickDeliveryTimer(*this));
 	tickDeliveryTimer->idleCalls = 0;
@@ -968,7 +1013,17 @@ Sequence::TickAdvance Sequence::advanceToOutputFrame(std::int64_t outputFrame, i
 
 	const SequenceTransportAnchor& anchor = position.anchor;
 	const double steps = anchor.stepsPerSecond();
-	result.playing = record.state.playing;
+	// A Sequence that plays for a parent's block does not run by itself: between two blocks,
+	// or until the message thread has heard that its block ended, it stays where it is.
+	const bool playing = record.state.playing && !record.state.nested;
+	if (record.state.playStarts != tick.playStartsSeen)
+	{
+		tick.playStartsSeen = record.state.playStarts;
+		result.started = playing;
+		result.began = playing;
+	}
+	result.playing = playing;
+	result.direction = anchor.direction();
 	result.revision = anchor.revision;
 	result.source = record.source;
 	result.framesPerSecond = steps;
@@ -978,7 +1033,7 @@ Sequence::TickAdvance Sequence::advanceToOutputFrame(std::int64_t outputFrame, i
 	const int direction = anchor.direction();
 	const std::int64_t elapsed = SequenceTransportAnchor::framesElapsed(outputFrame - anchor.outputFrame, anchor.fps, outputFramesPerSecond);
 
-	if (record.state.playing && !tick.finished && direction != 0 && elapsed > tick.elapsed)
+	if (playing && !tick.finished && direction != 0 && elapsed > tick.elapsed)
 	{
 		// A new sequence frame. What follows is the body of the loop in run(), in frames.
 		tick.elapsed = elapsed;
@@ -1044,6 +1099,191 @@ Sequence::TickAdvance Sequence::advanceToOutputFrame(std::int64_t outputFrame, i
 	return result;
 }
 
+namespace
+{
+	std::int64_t tickFloorDivide(std::int64_t a, std::int64_t b) noexcept   // b > 0
+	{
+		return a >= 0 ? a / b : -((-a + b - 1) / b);
+	}
+}
+
+Sequence::TickAdvance Sequence::advanceNested(std::int64_t outputFrame, const TickNestedRequest& request)
+{
+	TickAdvance result;
+	if (!tickDriven.load()) return result;
+	result.tickDriven = true;
+	result.nested = true;
+
+	const std::uint64_t revisionBefore = tick.record.anchor.revision;
+	transport.tryReadRequested(tick.record);
+	const SequenceTransportRecord& record = tick.record;
+	SequenceTickPosition& position = tick.position;
+	TickNestedState& nested = tickNested;
+
+	const double steps = record.anchor.stepsPerSecond();
+	const double speed = record.anchor.speed;
+	const int direction = request.parentDirection * record.anchor.direction();
+	const std::int64_t total = jmax<std::int64_t>(0, record.state.totalFrames);
+	const bool loop = record.state.loop && total > 0;
+
+	// child time = block offset + (parent time - block start) x child speed, at the last whole
+	// frame reached in the direction of travel. The block's start and offset are float
+	// parameters: a frame is taken as reached when it is short by no more than what they
+	// cannot hold.
+	const double exact = (request.offsetSeconds + request.relativeSeconds * speed) * steps;
+	const double tolerance = jmin(0.25, 1.0e-6 + (request.startTolerance * std::abs(speed) + request.offsetTolerance) * steps);
+	const std::int64_t counted = static_cast<std::int64_t>(direction >= 0 ? std::floor(exact + tolerance) : std::ceil(exact - tolerance));
+
+	std::int64_t frame = counted, turn = 0;
+	if (loop)
+	{
+		// Forwards a turn is [0, total), backwards (0, total], as in advanceToOutputFrame.
+		turn = direction >= 0 ? tickFloorDivide(counted, total) : tickFloorDivide(counted - 1, total);
+		frame = counted - turn * total;
+	}
+	else frame = jlimit<std::int64_t>(0, total, counted);
+
+	const double seconds = SequenceTransportAnchor::secondsForFrame(frame, steps);
+	const bool continuous = nested.active && !request.parentJumped
+		&& nested.last.blockId == request.blockId && nested.last.blockTurn == request.blockTurn
+		&& nested.last.blockStart == request.blockStart && nested.last.blockCoreLength == request.blockCoreLength
+		&& nested.last.offsetSeconds == request.offsetSeconds
+		&& nested.fps == record.anchor.fps && nested.speed == speed && nested.loop == loop;
+
+	result.playing = true;
+	result.direction = direction;
+	result.revision = record.anchor.revision;
+	result.source = record.source;
+	result.framesPerSecond = steps;
+	result.previousFrame = position.sequenceFrame;
+	result.previousSeconds = position.seconds;
+	result.frame = frame;
+	result.seconds = seconds;
+
+	const bool seekedMeanwhile = record.anchor.revision != revisionBefore;   // set from outside: put back
+	bool changed = !tick.hasAnchor || seekedMeanwhile || position.anchor.revision != record.anchor.revision;
+
+	if (!continuous)
+	{
+		// Put somewhere by the parent: playback starts here. Nothing in between is crossed.
+		result.reanchored = true;
+		result.started = true;
+		result.began = !nested.active || nested.last.blockId != request.blockId;   // a block begins to play it
+		result.moved = frame != position.sequenceFrame;
+		result.previousFrame = frame;
+		result.previousSeconds = seconds;
+		position.loops = 0;
+		position.finishes = 0;
+		++position.jumps;
+		tick.finished = false;
+		changed = true;
+	}
+	else if (frame != position.sequenceFrame)
+	{
+		result.moved = true;
+		result.looped = loop && turn != nested.turn;
+		if (result.looped) ++position.loops;
+		if (!loop && !tick.finished && (direction > 0 ? frame >= total : frame <= 0))
+		{
+			// The end before the block's end: it stays on its last frame. Said once; the
+			// message thread does not stop it, its block is still playing it.
+			result.finished = true;
+			tick.finished = true;
+		}
+		changed = true;
+	}
+
+	position.anchor = record.anchor;
+	position.anchor.outputFrame = outputFrame;
+	position.anchor.sequenceFrame = frame;
+	position.sequenceFrame = frame;
+	position.seconds = seconds;
+	tick.elapsed = 0;
+	tick.hasAnchor = true;
+
+	if (changed || tick.storePending)
+		tick.storePending = !storeTickTime(seconds, record.anchor.revision);
+	if (changed) transport.publishTaken(position);
+	if (result.moved || result.looped || result.reanchored) tickUpdatePending.store(true);
+
+	nested.active = true;
+	nested.last = request;
+	nested.turn = turn;
+	nested.fps = record.anchor.fps;
+	nested.speed = speed;
+	nested.loop = loop;
+	return result;
+}
+
+void Sequence::releaseNested(std::int64_t outputFrame)
+{
+	if (!tickNested.active) return;
+	tickNested.active = false;
+
+	// It stays where it is, and counts from here if it is played by itself later.
+	SequenceTickPosition& position = tick.position;
+	position.anchor.outputFrame = outputFrame;
+	position.anchor.sequenceFrame = position.sequenceFrame;
+	tick.elapsed = 0;
+	transport.publishTaken(position);
+}
+
+void Sequence::setNestedPlayHolder(void* holder, bool holding)
+{
+	const bool had = !nestedPlayHolders.isEmpty();
+	if (holding) nestedPlayHolders.addIfNotAlreadyThere(holder);
+	else nestedPlayHolders.removeAllInstancesOf(holder);
+	const bool has = !nestedPlayHolders.isEmpty();
+	if (has == had) return;
+
+	{
+		const ScopedLock lock(sequenceTimeLock);
+		playingForParent = has;
+	}
+	if (isPlaying->boolValue() != has) isPlaying->setValue(has);   // publishes the record
+	else if (tickDriven.load()) publishTransport(false);
+}
+
+void Sequence::tickSeekBarrier()
+{
+	if (tickDriver != nullptr) tickDriver->deliverTriggers();
+	const ScopedLock lock(sequenceTimeLock);
+	tickStaleBefore = requestedTransport.anchor.revision;
+}
+
+void Sequence::publishTickContent()
+{
+	if (!tickDriven.load() || isClearing || layerManager == nullptr) return;
+
+	const ScopedLock lock(tickContentLock);
+	auto content = std::make_unique<SequenceTickContent>();
+	for (auto* layer : layerManager->items)
+	{
+		if (auto* triggerLayer = dynamic_cast<TriggerLayer*>(layer))
+		{
+			if (triggerLayer->ttm != nullptr && triggerLayer->ttm->tickList != nullptr)
+				content->triggerLayers.push_back(triggerLayer->ttm->tickList);
+		}
+		else if (auto* blockLayer = dynamic_cast<SequenceBlockLayer*>(layer))
+		{
+			if (blockLayer->tickList != nullptr) content->blockLayers.push_back(blockLayer->tickList);
+		}
+	}
+	tickContent.publish(std::move(content));
+}
+
+void Sequence::republishTickLists()
+{
+	if (!tickDriven.load() || isClearing || layerManager == nullptr) return;
+	for (auto* layer : layerManager->items) layer->buildTickList();
+	publishTickContent();
+}
+
+void Sequence::tickGraphChanged()
+{
+	if (tickDriver != nullptr) tickDriver->markPlanDirty();
+}
+
 bool Sequence::deliverTickUpdates()
 {
 	if (!tickDriven.load() || !tickUpdatePending.exchange(false)) return false;
@@ -1064,22 +1304,26 @@ bool Sequence::deliverTickUpdates()
 	const double previous = sameAnchor ? tickDelivered.seconds : anchorSeconds;
 	const bool looped = position.loops != (sameAnchor ? tickDelivered.loops : 0);
 	const bool finished = position.finishes != (sameAnchor ? tickDelivered.finishes : 0);
+	const bool jumped = position.jumps != tickDelivered.jumps;   // nested: put somewhere else by the parent
 	// Commit before consequences, which may seek.
 	tickDelivered.revision = position.anchor.revision;
 	tickDelivered.loops = position.loops;
 	tickDelivered.finishes = position.finishes;
+	tickDelivered.jumps = position.jumps;
 	tickDelivered.seconds = position.seconds;
 	tickDelivered.hasDelivered = true;
 
 	WeakReference<ControllableContainer> safeThis(this);
-	if (looped || position.seconds != previous)
+	if (looped || jumped || position.seconds != previous)
 	{
 		// One change for all the frames since the last call, as a Sequence thread that
-		// woke late makes one change for the frames it skipped.
+		// woke late makes one change for the frames it skipped. A nested sequence that its
+		// parent put somewhere else hears a seek.
 		const auto mode = evaluateOnSeek->getValueDataAsEnum<EvaluateMode>();
 		const bool playing = isPlaying->boolValue();
-		const TimeChange change { previous, position.seconds, looped ? TimeChangeKind::Loop : TimeChangeKind::Playback, playing,
-			mode == ALWAYS || (mode == ONLY_PLAYING && playing) || (mode == ONLY_NOT_PLAYING && !playing), transportRevision.load() };
+		const TimeChangeKind kind = jumped ? TimeChangeKind::Seek : (looped ? TimeChangeKind::Loop : TimeChangeKind::Playback);
+		const TimeChange change { previous, position.seconds, kind, playing,
+			mode == ALWAYS || (mode == ONLY_PLAYING && playing) || (mode == ONLY_NOT_PLAYING && !playing), transportRevision.load(), true };
 		deliverTimeChange(change);
 		if (safeThis == nullptr) return true;
 	}

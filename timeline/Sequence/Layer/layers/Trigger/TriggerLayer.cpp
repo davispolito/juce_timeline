@@ -37,6 +37,7 @@ void TriggerLayer::setManager(TimeTriggerManager* _ttm)
 {
 	ttm.reset(_ttm);
 	if (ttm != nullptr) addChildControllableContainer(ttm.get());
+	if (ttm != nullptr) ttm->publishTickList();
 }
 
 Array<Inspectable*> TriggerLayer::selectAllItemsBetweenInternal(float start, float end)
@@ -86,6 +87,17 @@ void TriggerLayer::onContainerTriggerTriggered(Trigger* t)
 	{
 		if (TimeTrigger* tt = ttm->getNextTrigger(sequence->currentTime->floatValue())) sequence->setCurrentTime(tt->time->floatValue());
 	}
+}
+
+void TriggerLayer::onContainerParameterChangedInternal(Parameter* p)
+{
+	SequenceLayer::onContainerParameterChangedInternal(p);
+	if (p == enabled && ttm != nullptr) ttm->publishTickList();
+}
+
+void TriggerLayer::buildTickList()
+{
+	if (ttm != nullptr) ttm->buildTickList();
 }
 
 void TriggerLayer::getSnapTimes(Array<float>* arrayToFill)

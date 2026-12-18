@@ -54,6 +54,8 @@
 
 #include "timeline/Sequence/Cue/TimeCue.cpp"
 #include "timeline/Sequence/Cue/TimeCueManager.cpp"
+
+#include "timeline/SequenceTickDriver.cpp"
  
 
 //ui

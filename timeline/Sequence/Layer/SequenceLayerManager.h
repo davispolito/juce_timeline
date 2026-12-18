@@ -59,6 +59,14 @@ public:
 
 
 	SequenceLayer * createItem() override;
+
+	// Tick-driven sequences: the Sequence publishes its layers' lists anew when a layer comes or goes.
+	void addItemInternal(SequenceLayer* layer, var data) override;
+	void addItemsInternal(Array<SequenceLayer*> layers, var data) override;
+	void removeItemInternal(SequenceLayer* layer) override;
+	void removeItemsInternal(Array<SequenceLayer*> layers) override;
+	void tickLayersChanged(const Array<SequenceLayer*>& added);
+
 	virtual void createAudioLayerForFile(File f);
 	virtual void createVideoLayerForFile(File f);
 

@@ -59,6 +59,53 @@ public:
 
 	static int compareTime(TimeTrigger* t1, TimeTrigger* t2);
 
+	// Tick-driven sequences (cmixer, send tick step 2). While its Sequence is tick-driven the
+	// manager finds no crossing itself during playback: SequenceTickDriver does, on the tick,
+	// from the list published here, and hands what is left for the message thread to
+	// dispatchTickSpan. Seeks are still evaluated here, by the thread that seeks.
+
+	/** Names this layer in what the tick hands to the message thread. Never reused. */
+	const std::uint64_t tickId;
+	static TimeTriggerManager* findByTickId(std::uint64_t id);
+
+	/** The list as last built; Sequence::publishTickContent gathers the layers' lists. */
+	std::shared_ptr<const SequenceTickTriggerList> tickList;
+	/** The thread that edits: builds the list from the triggers as they are now. */
+	void buildTickList();
+	/** buildTickList, then the Sequence publishes. Called after every edit. */
+	void publishTickList();
+
+	struct TickSpan
+	{
+		double previous = 0.0, current = 0.0;
+		std::uint64_t revision = 0;     // of the transport anchor the tick counted from
+		std::uint64_t serial = 0;       // one per advance of the Sequence; the parts of a loop share it
+		std::int64_t outputFrame = 0;
+	};
+	struct TickAction
+	{
+		std::uint64_t triggerId = 0;
+		double time = 0.0;
+		bool active = true, point = true, evaluate = true, needsInactive = false;
+		std::uint64_t edgeToken = 0;    // not 0: the tick has sent this trigger's CMiX-bound part already
+	};
+	/** Message thread. The triggers the tick found crossed by one span, in order: the part of
+		processTimeChange that comes after the crossings are known. */
+	void dispatchTickSpan(const TickSpan& span, const TickAction* actions, int numActions);
+	/** Message thread. Between the two spans of a loop: triggers with a length end their visit. */
+	void dispatchTickLoopExit(const TickSpan& span);
+
+	/** Message thread, while dispatchTickSpan runs a trigger: its TickAction::edgeToken, so that
+		what is bound to CMiX does not send a second time. 0 otherwise. */
+	static std::uint64_t getTickEdgeTokenInDispatch();
+
+	/** How often processTimeChange looked for the triggers crossed by playback (not by a seek)
+		on a thread-driven and on a tick-driven Sequence. The second must stay 0: in tick-driven
+		mode that is the tick's work. */
+	static std::atomic<std::uint64_t> playbackEvaluationsThreadDriven, playbackEvaluationsTickDriven;
+	/** Spans and loop exits not dispatched because a seek came after them. */
+	static std::atomic<std::uint64_t> tickSpansStale;
+
 private:
 	struct Boundary { WeakReference<ControllableContainer> trigger; bool enter; std::size_t order; };
 	using BoundaryIndex = std::multimap<double, Boundary>;
@@ -75,6 +122,12 @@ private:
 	void reconcileTrigger(TimeTrigger*, double time);
 	void refreshBoundaryOrder();
 	void reconcileDurations(double time);
+
+	std::map<std::uint64_t, TimeTrigger*> tickTriggersById;
+	std::uint64_t tickCancelledSerial = 0;
+	bool tickListSuspended = false;
+	void tickPositionChanged(const Sequence::TimeChange&);
+	bool evaluateActiveDurations(std::uint64_t generation, std::uint64_t revision);
 
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TimeTriggerManager)
 };

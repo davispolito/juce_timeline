@@ -149,7 +149,10 @@ struct SequenceTransportState
 {
 	bool playing = false;
 	bool loop = false;
+	bool nested = false;            // playing because a sequence block of a parent plays it: the tick takes its time from the parent
 	std::int64_t totalFrames = 0;   // Sequence::totalTime in sequence frames
+	std::uint32_t playStarts = 0;   // counts changes of isPlaying to true while tick-driven
+	std::uint32_t seekMoves = 0;    // counts positions set from outside the tick that differ from the one before
 };
 
 /** The transport record. */
@@ -168,6 +171,7 @@ struct SequenceTickPosition
 	double seconds = 0.0;
 	std::uint64_t loops = 0;      // wraps at an end (loop on) since the anchor was taken
 	std::uint64_t finishes = 0;   // ends reached (loop off) since the anchor was taken: 0 or 1
+	std::uint64_t jumps = 0;      // nested only: times the parent put the sequence somewhere else; never reset
 };
 
 class SequenceTransport

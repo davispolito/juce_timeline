@@ -37,6 +37,8 @@ public :
 	virtual bool paste() override;
 
 	virtual void onContainerTriggerTriggered(Trigger *) override;
+	virtual void onContainerParameterChangedInternal(Parameter*) override;
+	virtual void buildTickList() override;
 
 	virtual void getSnapTimes(Array<float>* arrayToFill) override;
 	virtual void getSequenceSnapTimesForManager(Array<float>* arrayToFill);

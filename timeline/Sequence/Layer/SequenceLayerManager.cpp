@@ -40,6 +40,22 @@ SequenceLayer* SequenceLayerManager::createItem()
 	return new SequenceLayer(sequence);
 }
 
+void SequenceLayerManager::tickLayersChanged(const Array<SequenceLayer*>& added)
+{
+	if (sequence == nullptr || sequence->isClearing) return;
+	if (sequence->isTickDriven())
+	{
+		for (auto* layer : added) layer->buildTickList();
+		sequence->publishTickContent();
+	}
+	sequence->tickGraphChanged();
+}
+
+void SequenceLayerManager::addItemInternal(SequenceLayer* layer, var) { tickLayersChanged({ layer }); }
+void SequenceLayerManager::addItemsInternal(Array<SequenceLayer*> layers, var) { tickLayersChanged(layers); }
+void SequenceLayerManager::removeItemInternal(SequenceLayer*) { tickLayersChanged({}); }
+void SequenceLayerManager::removeItemsInternal(Array<SequenceLayer*>) { tickLayersChanged({}); }
+
 void SequenceLayerManager::createAudioLayerForFile(File f)
 {
 	for (auto& d : factory.defs)

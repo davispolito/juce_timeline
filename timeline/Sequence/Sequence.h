@@ -13,8 +13,10 @@
 #include <cstdint>
 
 #include "SequenceTransport.h"
+#include "SequenceTick.h"
 
 class SequenceLayerManager;
+class SequenceTickDriver;
 class TimeCueManager;
 class TimeCue;
 
@@ -73,6 +75,9 @@ public:
 		TimeChangeKind kind;
 		bool playing, evaluateSkippedData;
 		std::uint64_t revision;
+		// Made by deliverTickUpdates for what the tick did. The triggers the tick crossed reach
+		// the message thread through SequenceTickDriver, not through this change.
+		bool fromTick = false;
 	};
 	std::atomic<std::uint64_t> transportRevision { 0 };
 
@@ -128,6 +133,10 @@ public:
 		bool moved = false;        // the position changed on this call
 		bool looped = false;       // it wrapped at an end (loop on)
 		bool finished = false;     // it reached an end (loop off); said once
+		bool started = false;      // playback starts at this position on this call: play, or a nested sequence put somewhere by its parent
+		bool began = false;        // it went from not playing to playing on this call: play after stop or pause, or a parent's block begins to play it
+		bool nested = false;       // the position came from a parent's sequence block (advanceNested)
+		int direction = 1;         // of travel: 1, -1, or 0 for speed 0
 		std::int64_t previousFrame = 0, frame = 0;
 		double previousSeconds = 0.0, seconds = 0.0;
 		double framesPerSecond = 1.0;
@@ -154,6 +163,83 @@ public:
 	bool tryGetTransportRecord(SequenceTransportRecord& record) const noexcept { return transport.tryRead(record); }
 
 	SequenceTransport transport;
+
+	// Triggers and nested sequences from the tick (cmixer, send tick step 2). SequenceTickDriver
+	// walks the Sequences, parents first; see SequenceTickDriver.h.
+
+	/** Where the tick finds this Sequence. Cleared, and walks in progress waited for, in clearItem. */
+	std::shared_ptr<SequenceTickNode> tickNode;
+
+	/** The trigger lists and block lists of this Sequence's layers as last published. */
+	SequenceTickSlot<SequenceTickContent> tickContent;
+	CriticalSection tickContentLock;   // writers among themselves; the tick never takes it
+
+	/** The thread that edited a layer: gathers the layers' lists and publishes them. Does nothing
+		while the Sequence is thread-driven. */
+	void publishTickContent();
+	/** Asks every layer for a fresh list, then publishTickContent. */
+	void republishTickLists();
+	/** A sequence block was added, removed or given another target: the driver orders its walk anew. */
+	void tickGraphChanged();
+
+	/** Message thread. The driver that walks this Sequence; it then also delivers to the message thread. */
+	SequenceTickDriver* tickDriver = nullptr;
+
+	/** What a parent's sequence block asks of a nested Sequence on one tick. */
+	struct TickNestedRequest
+	{
+		std::uint64_t blockId = 0;
+		std::int64_t blockTurn = 0;        // turns of the block's own loop (LayerBlock::loopLength)
+		float blockStart = 0, blockCoreLength = 0;
+		double relativeSeconds = 0.0;      // parent time - block start, inside the block's core length
+		double offsetSeconds = 0.0;        // SequenceBlock::sequenceStartOffset
+		double startTolerance = 0.0, offsetTolerance = 0.0;   // how exactly the two float parameters hold their value, in seconds
+		int parentDirection = 1;
+		bool parentJumped = false;         // the parent was put somewhere else on this tick (seek, loop, play)
+	};
+
+	/** The tick's thread only; in place of advanceToOutputFrame while a parent's block plays this
+		Sequence. time = offset + relative x play speed, at this Sequence's own whole frames. It loops if
+		loop is on and otherwise stays at its end. `started` says the parent put it somewhere else. */
+	TickAdvance advanceNested(std::int64_t outputFrame, const TickNestedRequest& request);
+	/** The tick's thread only: no block plays this Sequence any more; it stays where it is. */
+	void releaseNested(std::int64_t outputFrame);
+
+	/** Message thread. A parent's block starts or stops playing this Sequence: isPlaying follows
+		for the layers that stay on the message thread, and the tick does not let it run by itself. */
+	void setNestedPlayHolder(void* holder, bool holding);
+	Array<void*> nestedPlayHolders;
+	bool playingForParent = false;     // under sequenceTimeLock
+
+	/** Message thread. What the tick queued for an anchor older than this is not dispatched: a seek came after it. */
+	std::uint64_t tickStaleBefore = 0;
+	void tickSeekBarrier();
+
+	std::uint32_t tickPlayStarts = 0, tickSeekMoves = 0;   // under sequenceTimeLock; published in the record
+
+	struct TickTriggerState   // the tick's thread only (SequenceTickDriver)
+	{
+		SequenceTickCursor cursor;
+		std::uint32_t seekMovesSeen = 0;
+		std::uint64_t serial = 0;         // counts this Sequence's advances that crossed something
+	};
+	TickTriggerState tickTriggers;
+
+	struct TickNestedState    // the tick's thread only
+	{
+		bool active = false;              // a block played this Sequence on the last walk
+		TickNestedRequest last;
+		std::int64_t turn = 0;            // turns of this Sequence's own loop
+		std::int32_t fps = 0;
+		double speed = 0.0;
+		bool loop = false;
+
+		// One walk: the block that asks for this Sequence, and whether the walk has been here.
+		std::uint64_t requestWalk = 0, walkedAt = 0;
+		TickNestedRequest request;
+		const SequenceTickBlockList::Entry* requestEntry = nullptr;
+	};
+	TickNestedState tickNested;
 
 	virtual void clearItem() override;
 
@@ -257,6 +343,7 @@ public:
 		SequenceTransportRecord record;   // the last consistent read
 		SequenceTickPosition position;    // anchor and position; what the tick publishes
 		std::int64_t elapsed = 0;         // sequence frames counted from the anchor
+		std::uint32_t playStartsSeen = 0;
 		bool hasAnchor = false;
 		bool finished = false;            // at the end with loop off, until the next anchor
 		bool storePending = false;        // currentTime could not be stored without waiting
@@ -265,7 +352,7 @@ public:
 
 	struct TickDelivery   // the message thread only
 	{
-		std::uint64_t revision = 0, loops = 0, finishes = 0;
+		std::uint64_t revision = 0, loops = 0, finishes = 0, jumps = 0;
 		double seconds = 0.0;
 		bool hasDelivered = false;
 	};

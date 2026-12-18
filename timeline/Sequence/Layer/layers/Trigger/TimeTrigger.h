@@ -30,6 +30,20 @@ public:
 	//ui
 	FloatParameter * flagY;
 
+	// Tick-driven sequences (cmixer, send tick step 2).
+
+	/** Names this trigger in what the tick hands to the message thread. Never reused. */
+	const std::uint64_t tickId;
+
+	/** What of a trigger the tick sends by itself, on the tick of the trigger's frame, in place
+		of the message thread: a token for the caller of SequenceTickDriver::advance, 0 for
+		nothing. Asked on the thread that edits the trigger, when its layer publishes its list.
+		Without a classifier every trigger answers 0 and everything it does runs on the message
+		thread. */
+	using TickEdgeClassifier = std::uint64_t (*)(TimeTrigger& trigger, void* context);
+	static void setTickEdgeClassifier(TickEdgeClassifier classifier, void* context);
+	virtual std::uint64_t getTickEdgeToken();
+
 	void setMovePositionReferenceInternal() override;
 	void setPosition(Point<float> targetTime) override;
 	Point<float> getPosition() override;

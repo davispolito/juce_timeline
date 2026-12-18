@@ -39,6 +39,10 @@ public:
 
 	virtual void getSnapTimes(Array<float> * arrayToFill) {}
 
+	/** Tick-driven sequences: a layer the tick reads (triggers, sequence blocks) builds its
+		published list anew. Sequence::republishTickLists calls it and then publishes. */
+	virtual void buildTickList() {}
+
 	//Factory
 	virtual String getTypeString() const override { jassert(false); return ""; } //should be overriden
 

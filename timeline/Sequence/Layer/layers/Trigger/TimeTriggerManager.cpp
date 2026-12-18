@@ -11,10 +11,33 @@
 #include "JuceHeader.h"
 #include <map>
 
+namespace
+{
+	// Message-thread side only: the tick names a layer by its number, never by its address.
+	struct TickManagerRegistry
+	{
+		CriticalSection lock;
+		std::map<std::uint64_t, TimeTriggerManager*> managers;
+	};
+
+	TickManagerRegistry& tickManagerRegistry()
+	{
+		static TickManagerRegistry registry;
+		return registry;
+	}
+
+	std::uint64_t tickEdgeTokenInDispatch = 0;   // message thread
+}
+
+std::atomic<std::uint64_t> TimeTriggerManager::playbackEvaluationsThreadDriven { 0 };
+std::atomic<std::uint64_t> TimeTriggerManager::playbackEvaluationsTickDriven { 0 };
+std::atomic<std::uint64_t> TimeTriggerManager::tickSpansStale { 0 };
+
 TimeTriggerManager::TimeTriggerManager(TriggerLayer* _layer, Sequence* _sequence) :
 	BaseManager("Triggers"),
 	layer(_layer),
-	sequence(_sequence)
+	sequence(_sequence),
+	tickId(nextSequenceTickId())
 {
 	hideInEditor = true;
 
@@ -24,13 +47,32 @@ TimeTriggerManager::TimeTriggerManager(TriggerLayer* _layer, Sequence* _sequence
 
 	sequence->addSequenceListener(this);
 
+	auto& registry = tickManagerRegistry();
+	const ScopedLock lock(registry.lock);
+	registry.managers[tickId] = this;
 }
 
 TimeTriggerManager::~TimeTriggerManager()
 {
+	{
+		auto& registry = tickManagerRegistry();
+		const ScopedLock lock(registry.lock);
+		registry.managers.erase(tickId);
+	}
+
 	if (!sequence->isClearing)
 		sequence->removeSequenceListener(this);
 }
+
+TimeTriggerManager* TimeTriggerManager::findByTickId(std::uint64_t id)
+{
+	auto& registry = tickManagerRegistry();
+	const ScopedLock lock(registry.lock);
+	const auto it = registry.managers.find(id);
+	return it != registry.managers.end() ? it->second : nullptr;
+}
+
+std::uint64_t TimeTriggerManager::getTickEdgeTokenInDispatch() { return tickEdgeTokenInDispatch; }
 
 
 void TimeTriggerManager::addTriggerAt(float time, float flagY)
@@ -50,7 +92,11 @@ void TimeTriggerManager::addItemInternal(TimeTrigger* t, var data)
 
 void TimeTriggerManager::addItemsInternal(Array<TimeTrigger*> items, var data)
 {
-	for (auto& t : items) { t->time->setRange(0, sequence->totalTime->floatValue()); indexTrigger(t); }
+	{
+		const ScopedValueSetter<bool> suspended(tickListSuspended, true);
+		for (auto& t : items) { t->time->setRange(0, sequence->totalTime->floatValue()); indexTrigger(t); }
+	}
+	publishTickList();
 }
 
 Array<TimeTrigger*> TimeTriggerManager::addItemsFromClipboard(bool showWarning)
@@ -144,6 +190,8 @@ void TimeTriggerManager::removeItemInternal(TimeTrigger* trigger)
     activeDurations.erase(trigger);
     durationTriggers.erase(trigger);
     pointsAtCursor.erase(trigger);
+    tickTriggersById.erase(trigger->tickId);
+    publishTickList();
 }
 
 void TimeTriggerManager::reconcileTrigger(TimeTrigger* trigger, double current)
@@ -159,7 +207,11 @@ void TimeTriggerManager::indexTrigger(TimeTrigger* trigger)
 {
     const auto old = indexedTriggers.find(trigger);
     const auto order = old == indexedTriggers.end() ? nextOrder++ : old->second.order;
-    removeItemInternal(trigger);
+    {
+        const ScopedValueSetter<bool> suspended(tickListSuspended, true);
+        removeItemInternal(trigger);
+    }
+    tickTriggersById[trigger->tickId] = trigger;
     auto start = boundaries.emplace(trigger->time->doubleValue(), Boundary { trigger, true, order });
     const bool hasEnd = trigger->length->floatValue() > 0;
     if (hasEnd) durationTriggers.insert(trigger);
@@ -167,6 +219,7 @@ void TimeTriggerManager::indexTrigger(TimeTrigger* trigger)
         Boundary { trigger, false, order }) : boundaries.end();
     indexedTriggers.emplace(trigger, IndexedTrigger { start, end, hasEnd, order });
     reconcileTrigger(trigger, sequence->currentTime->doubleValue());
+    publishTickList();
 }
 
 void TimeTriggerManager::reconcileDurations(double time)
@@ -199,6 +252,7 @@ void TimeTriggerManager::refreshBoundaryOrder()
         ++order;
     }
     nextOrder = order;
+    publishTickList();
 }
 
 void TimeTriggerManager::setItemIndex(TimeTrigger* trigger, int newIndex, bool addToUndo)
@@ -216,6 +270,7 @@ void TimeTriggerManager::onControllableFeedbackUpdate(ControllableContainer* cc,
         indexTrigger(trigger);
         if (c == trigger->time) reorderItems();
     }
+    else if (c == trigger->enabled) publishTickList();
 }
 
 void TimeTriggerManager::executeTriggersTimespan(float startTime, float endTime, bool forward, bool onlyUntrigger)
@@ -234,6 +289,16 @@ bool TimeTriggerManager::processTimeChange(const Sequence::TimeChange& change, b
     const bool forward = change.currentTime > change.previousTime
         || (change.currentTime == change.previousTime && (!includeFrom || sequence->playSpeed->floatValue() >= 0));
     const bool seek = change.kind == Sequence::TimeChangeKind::Seek || change.kind == Sequence::TimeChangeKind::Cue;
+    const bool tickDriven = sequence->isTickDriven();
+    if (!seek)
+    {
+        // Tick-driven: the triggers crossed by playback are the tick's to find (SequenceTickDriver).
+        if (tickDriven) { ++playbackEvaluationsTickDriven; jassertfalse; return false; }
+        ++playbackEvaluationsThreadDriven;
+    }
+    // Tick-driven: the playhead moved since the cursor was noted, with nothing dispatched in between.
+    if (tickDriven && change.previousTime != pointCursorTime) pointsAtCursor.clear();
+    const bool cursorWasPublished = tickDriven && tickList != nullptr && tickList->hasCursor;
     const double low = jmin(change.previousTime, change.currentTime);
     const double high = jmax(change.previousTime, change.currentTime);
     struct Action { double time; Boundary boundary; bool active; bool point; bool rewind; bool evaluate; };
@@ -360,11 +425,15 @@ bool TimeTriggerManager::processTimeChange(const Sequence::TimeChange& change, b
             { reconcileDurations(sequence->currentTime->doubleValue()); return false; }
         }
     }
+    // Tick-driven: which point triggers this seek evaluated where it landed, for the tick to
+    // know when playback starts from there.
+    if (tickDriven && (cursorWasPublished || !pointsAtCursor.empty())) publishTickList();
     return true;
 }
 
 void TimeTriggerManager::sequenceTimeChanged(Sequence*, const Sequence::TimeChange& change)
 {
+    if (change.fromTick) { tickPositionChanged(change); return; }
     if (change.kind != Sequence::TimeChangeKind::Loop) { processTimeChange(change); return; }
     const bool forward = sequence->playSpeed->floatValue() >= 0;
     const double boundary = forward ? sequence->totalTime->doubleValue() : 0.0;
@@ -398,6 +467,7 @@ void TimeTriggerManager::sequenceCurrentTimeChanged(Sequence*, float previous, b
 void TimeTriggerManager::sequencePlayStateChanged(Sequence*)
 {
     if (!sequence->isPlaying->boolValue()) return;
+    if (sequence->isTickDriven()) return;   // the tick fires what lies at the position playback starts from
     const double time = sequence->currentTime->doubleValue();
     processTimeChange({ time, time, Sequence::TimeChangeKind::Playback, true, true, sequence->transportRevision.load() }, true);
 }
@@ -424,6 +494,184 @@ void TimeTriggerManager::triggerAllConsequences(bool state)
         if (safeThis == nullptr || safeSequence == nullptr) return;
         if (dispatchRevision != generation || sequence->transportRevision.load() != revision) return;
     }
+}
+
+//==============================================================================
+// Tick-driven sequences. See TimeTriggerManager.h and SequenceTickDriver.h.
+
+void TimeTriggerManager::buildTickList()
+{
+    if (!sequence->isTickDriven() || isClearing || sequence->isClearing) { tickList.reset(); return; }
+
+    auto list = std::make_shared<SequenceTickTriggerList>();
+    list->managerId = tickId;
+    list->enabled = layer->enabled->boolValue() && sequence->enabled->boolValue();
+    list->hasCursor = !pointsAtCursor.empty();
+    list->cursorSeconds = pointCursorTime;
+
+    std::map<TimeTrigger*, std::uint32_t> entryOf;
+    list->entries.reserve(indexedTriggers.size());
+    for (const auto& indexed : indexedTriggers)
+    {
+        TimeTrigger* trigger = indexed.first;
+        SequenceTickTriggerList::Entry entry;
+        entry.id = trigger->tickId;
+        entry.time = trigger->time->doubleValue();
+        entry.hasLength = trigger->length->floatValue() > 0;
+        entry.end = entry.time + trigger->length->doubleValue();
+        entry.order = static_cast<std::uint32_t>(indexed.second.order);
+        entry.enabled = trigger->enabled->boolValue();
+        entry.edgeToken = trigger->getTickEdgeToken();
+        entry.evaluatedAtCursor = pointsAtCursor.count(trigger) > 0;
+        const auto index = static_cast<std::uint32_t>(list->entries.size());
+        entryOf[trigger] = index;
+        if (entry.hasLength) list->withLength.push_back(index);
+        list->entries.push_back(entry);
+    }
+
+    // The same boundaries in the same order as processTimeChange walks them.
+    list->boundaries.reserve(boundaries.size());
+    for (const auto& boundary : boundaries)
+    {
+        auto* trigger = dynamic_cast<TimeTrigger*>(boundary.second.trigger.get());
+        const auto entry = trigger != nullptr ? entryOf.find(trigger) : entryOf.end();
+        if (entry == entryOf.end()) continue;
+        list->boundaries.push_back({ boundary.first, entry->second, boundary.second.enter });
+    }
+
+    tickList = std::move(list);
+}
+
+void TimeTriggerManager::publishTickList()
+{
+    if (tickListSuspended) return;
+    if (!sequence->isTickDriven())
+    {
+        tickList.reset();
+        return;
+    }
+    if (isClearing || sequence->isClearing) return;
+    buildTickList();
+    sequence->publishTickContent();
+}
+
+void TimeTriggerManager::dispatchTickSpan(const TickSpan& span, const TickAction* actions, int numActions)
+{
+    if (isClearing || sequence->isClearing || !sequence->isTickDriven()) return;
+    if (span.revision < sequence->tickStaleBefore || span.serial == tickCancelledSerial) { ++tickSpansStale; return; }
+
+    // What the tick could not know: a trigger with a length that is inside its length already.
+    struct Pending { WeakReference<ControllableContainer> trigger; TickAction action; };
+    std::vector<Pending> pending;
+    pending.reserve(static_cast<std::size_t>(numActions));
+    for (int i = 0; i < numActions; ++i)
+    {
+        const auto found = tickTriggersById.find(actions[i].triggerId);
+        if (found == tickTriggersById.end()) continue;   // removed since the tick saw it
+        if (actions[i].needsInactive && found->second->collisionState) continue;
+        pending.push_back({ found->second, actions[i] });
+    }
+
+    const auto generation = ++dispatchRevision;
+    const bool cursorWasPublished = tickList != nullptr && tickList->hasCursor;
+    if (pointCursorTime != span.current) pointsAtCursor.clear();
+    pointCursorTime = span.current;
+    if (cursorWasPublished && pointsAtCursor.empty()) publishTickList();   // the tick stops trusting the old cursor
+
+    WeakReference<ControllableContainer> safeThis(this), safeSequence(sequence);
+    const auto transportRevision = sequence->transportRevision.load();
+    const auto staleBefore = sequence->tickStaleBefore;
+    for (const auto& p : pending)
+    {
+        auto* trigger = dynamic_cast<TimeTrigger*>(p.trigger.get());
+        if (!trigger || !indexedTriggers.count(trigger)) continue;
+        const TickAction& action = p.action;
+        if (!action.point)
+        {
+            if (action.active) activeDurations.insert(trigger); else activeDurations.erase(trigger);
+        }
+        else if (action.evaluate && action.time == pointCursorTime) pointsAtCursor.insert(trigger);
+
+        tickEdgeTokenInDispatch = action.edgeToken;
+        trigger->setTimelineActive(action.active, action.evaluate, false);
+        tickEdgeTokenInDispatch = 0;
+
+        if (safeThis == nullptr || safeSequence == nullptr) return;
+        if (isClearing || sequence->isClearing || dispatchRevision != generation
+            || sequence->transportRevision.load() != transportRevision || sequence->tickStaleBefore != staleBefore)
+        {
+            // A consequence seeked, or edited this layer: the rest of this move is not dispatched.
+            tickCancelledSerial = span.serial;
+            if (!isClearing && !sequence->isClearing) reconcileDurations(sequence->currentTime->doubleValue());
+            return;
+        }
+    }
+}
+
+void TimeTriggerManager::dispatchTickLoopExit(const TickSpan& span)
+{
+    if (isClearing || sequence->isClearing || !sequence->isTickDriven()) return;
+    if (span.revision < sequence->tickStaleBefore || span.serial == tickCancelledSerial) { ++tickSpansStale; return; }
+
+    // As sequenceTimeChanged does between the two halves of a loop.
+    WeakReference<ControllableContainer> safeThis(this), safeSequence(sequence);
+    const auto transportRevision = sequence->transportRevision.load();
+    std::vector<WeakReference<ControllableContainer>> outgoing;
+    for (auto* t : activeDurations) outgoing.emplace_back(t);
+    activeDurations.clear();
+    const auto generation = dispatchRevision;
+    for (auto weak : outgoing)
+    {
+        if (auto* trigger = dynamic_cast<TimeTrigger*>(weak.get()))
+            trigger->setTimelineActive(false, layer->enabled->boolValue() && sequence->enabled->boolValue());
+        if (safeThis == nullptr || safeSequence == nullptr) return;
+        if (sequence->transportRevision.load() != transportRevision) { tickCancelledSerial = span.serial; return; }
+        if (dispatchRevision != generation)
+        {
+            tickCancelledSerial = span.serial;
+            if (!isClearing && !sequence->isClearing) reconcileDurations(sequence->currentTime->doubleValue());
+            return;
+        }
+    }
+}
+
+bool TimeTriggerManager::evaluateActiveDurations(std::uint64_t generation, std::uint64_t revision)
+{
+    WeakReference<ControllableContainer> safeThis(this), safeSequence(sequence);
+    std::vector<WeakReference<ControllableContainer>> active;
+    for (auto* trigger : activeDurations) active.emplace_back(trigger);
+    for (const auto& weak : active)
+    {
+        if (auto* trigger = dynamic_cast<TimeTrigger*>(weak.get())) trigger->evaluateCurrentVisit();
+        if (safeThis == nullptr || safeSequence == nullptr) return false;
+        if (dispatchRevision != generation || sequence->transportRevision.load() != revision)
+        { reconcileDurations(sequence->currentTime->doubleValue()); return false; }
+    }
+    return true;
+}
+
+void TimeTriggerManager::tickPositionChanged(const Sequence::TimeChange& change)
+{
+    // What the message thread hears of the tick's moves: no crossing is looked for here.
+    if (isClearing || sequence->isClearing) return;
+    const bool cursorWasPublished = tickList != nullptr && tickList->hasCursor;
+    if (pointCursorTime != change.currentTime) pointsAtCursor.clear();
+    pointCursorTime = change.currentTime;
+    if (cursorWasPublished && pointsAtCursor.empty()) publishTickList();
+
+    if (change.kind == Sequence::TimeChangeKind::Seek || change.kind == Sequence::TimeChangeKind::Cue)
+    {
+        // A nested sequence put somewhere else by its parent: lengths begin or end silently.
+        reconcileDurations(change.currentTime);
+        return;
+    }
+
+    // The conditions of triggers with a length are looked at again on every playback update,
+    // as processTimeChange does after its crossings.
+    const bool enabled = layer->enabled->boolValue() && sequence->enabled->boolValue()
+        && !sequence->isCurrentlyLoadingData && !isCurrentlyLoadingData
+        && !(Engine::mainEngine && Engine::mainEngine->isLoadingFile);
+    if (enabled && !activeDurations.empty()) evaluateActiveDurations(dispatchRevision, change.revision);
 }
 
 int TimeTriggerManager::compareTime(TimeTrigger* t1, TimeTrigger* t2)
