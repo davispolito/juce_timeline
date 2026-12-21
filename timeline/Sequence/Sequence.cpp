@@ -111,6 +111,8 @@ void Sequence::clearItem()
 	setAudioDeviceManager(nullptr);
 
 	stopThread(500);
+	sequenceNotifier.cancelPendingUpdate();
+	sequenceNotifier.clearQueue();
 
 	//if(!Engine::mainEngine->isClearing) stopTrigger->trigger();
 	if (Engine::mainEngine != nullptr) Engine::mainEngine->removeEngineListener(this);
@@ -565,7 +567,8 @@ void Sequence::onContainerParameterChangedInternal(Parameter* p)
 		}
 
 		sequenceListeners.call(&SequenceListener::sequencePlayStateChanged, this);
-		sequenceNotifier.addMessage(new SequenceEvent(SequenceEvent::PLAY_STATE_CHANGED, this));
+		if (!isClearing && (Engine::mainEngine == nullptr || !Engine::mainEngine->isClearing))
+			sequenceNotifier.addMessage(new SequenceEvent(SequenceEvent::PLAY_STATE_CHANGED, this));
 
 		if (playing)
 		{
