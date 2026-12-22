@@ -72,6 +72,8 @@ public:
 	std::shared_ptr<const SequenceTickTriggerList> tickList;
 	/** The thread that edits: builds the list from the triggers as they are now. */
 	void buildTickList();
+	/** The Sequence's fps or speed changed, and with it the times its frames are at. */
+	void frameGridChanged();
 	/** buildTickList, then the Sequence publishes. Called after every edit. */
 	void publishTickList();
 
@@ -109,7 +111,7 @@ public:
 private:
 	struct Boundary { WeakReference<ControllableContainer> trigger; bool enter; std::size_t order; };
 	using BoundaryIndex = std::multimap<double, Boundary>;
-	struct IndexedTrigger { BoundaryIndex::iterator start, end; bool hasEnd; std::size_t order; };
+	struct IndexedTrigger { BoundaryIndex::iterator start, end; bool hasEnd; std::size_t order; double startTime, endTime; };
 	BoundaryIndex boundaries;
 	std::map<TimeTrigger*, IndexedTrigger> indexedTriggers;
 	std::set<TimeTrigger*> activeDurations;
@@ -119,6 +121,12 @@ private:
 	double pointCursorTime = -1;
 	std::set<TimeTrigger*> pointsAtCursor;
 	void indexTrigger(TimeTrigger*);
+	/** Trigger times come through float (the mouse, a snap to the playhead): 0.1 is stored as
+		0.100000001 and would be crossed one frame after the playhead's 0.1. A time that is a whole
+		frame but for that rounding counts as that frame; any other time stays as it is. */
+	double onFrameGrid(double seconds) const;
+	double getStartTime(TimeTrigger* t) const { return onFrameGrid(t->time->doubleValue()); }
+	double getEndTime(TimeTrigger* t) const { return onFrameGrid(t->time->doubleValue() + t->length->doubleValue()); }
 	void reconcileTrigger(TimeTrigger*, double time);
 	void refreshBoundaryOrder();
 	void reconcileDurations(double time);

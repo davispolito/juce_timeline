@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <deque>
+
 #include <cstdint>
 
 #include "SequenceTransport.h"
@@ -324,6 +326,11 @@ public:
 
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Sequence)
 	void deliverTimeChange(const TimeChange&);
+	// Changes made off the message thread, until that thread has heard of them. setTickDriven
+	// delivers the rest itself: what the playback thread crossed is not the tick's to find.
+	CriticalSection waitingChangesLock;
+	std::deque<TimeChange> waitingChanges;
+	bool deliverWaitingChange();
 	const TimeChange* pendingTimeChange = nullptr;
 	const TimeChange* deliveredTimeChange = nullptr;
 

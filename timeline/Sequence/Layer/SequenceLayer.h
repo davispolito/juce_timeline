@@ -42,6 +42,8 @@ public:
 	/** Tick-driven sequences: a layer the tick reads (triggers, sequence blocks) builds its
 		published list anew. Sequence::republishTickLists calls it and then publishes. */
 	virtual void buildTickList() {}
+	/** The Sequence's fps or speed changed, and with it the times its frames are at. */
+	virtual void frameGridChanged() {}
 
 	//Factory
 	virtual String getTypeString() const override { jassert(false); return ""; } //should be overriden

@@ -100,6 +100,11 @@ void TriggerLayer::buildTickList()
 	if (ttm != nullptr) ttm->buildTickList();
 }
 
+void TriggerLayer::frameGridChanged()
+{
+	if (ttm != nullptr) ttm->frameGridChanged();
+}
+
 void TriggerLayer::getSnapTimes(Array<float>* arrayToFill)
 {
 	if (ttm == nullptr) return;

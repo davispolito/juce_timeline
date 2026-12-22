@@ -196,12 +196,30 @@ void Sequence::setCurrentTime(double time, bool forceOverPlaying, bool seekMode,
     // No sequence-owned locks may span consequences: they can clear or remove this sequence.
     WeakReference<ControllableContainer> safeThis(this);
     if (auto* mm = MessageManager::getInstanceWithoutCreating(); mm && !mm->isThisTheMessageThread())
-        MessageManager::callAsync([safeThis, change]()
+    {
         {
-            if (auto* sequence = dynamic_cast<Sequence*>(safeThis.get()); sequence && !sequence->isClearing)
-                sequence->deliverTimeChange(change);
+            const ScopedLock lock(waitingChangesLock);
+            waitingChanges.push_back(change);
+        }
+        MessageManager::callAsync([safeThis]()
+        {
+            if (auto* sequence = dynamic_cast<Sequence*>(safeThis.get())) sequence->deliverWaitingChange();
         });
+    }
     else deliverTimeChange(change);
+}
+
+bool Sequence::deliverWaitingChange()
+{
+    TimeChange change {};
+    {
+        const ScopedLock lock(waitingChangesLock);
+        if (waitingChanges.empty()) return false;
+        change = waitingChanges.front();
+        waitingChanges.pop_front();
+    }
+    if (!isClearing) deliverTimeChange(change);
+    return true;
 }
 void Sequence::deliverTimeChange(const TimeChange& change)
 {
@@ -659,6 +677,7 @@ void Sequence::onContainerParameterChangedInternal(Parameter* p)
 		float steps = fps->floatValue() / (playSpeed->floatValue() != 0 ? std::abs(playSpeed->floatValue()) : 1.0f);
 		currentTime->unitSteps = steps;
 		totalTime->unitSteps = steps;
+		if (layerManager != nullptr) for (auto* layer : layerManager->items) layer->frameGridChanged();
 
 		//right now this makes crash because of cross listener call during threads
 		totalTime->setValue(totalTime->floatValue()); //force update
@@ -859,6 +878,13 @@ void Sequence::setTickDriven(bool shouldBeTickDriven)
 		signalThreadShouldExit();
 		notify();
 		if (getCurrentThreadId() != getThreadId()) waitForThreadToExit(300);
+
+		if (auto* mm = MessageManager::getInstanceWithoutCreating(); mm && mm->isThisTheMessageThread())
+		{
+			WeakReference<ControllableContainer> safeThis(this);
+			while (deliverWaitingChange()) if (safeThis == nullptr) return;
+			if (tickDriven.load()) return;   // a consequence got here first
+		}
 
 		{
 			// The record and the switch together, so that no seek falls between the two.

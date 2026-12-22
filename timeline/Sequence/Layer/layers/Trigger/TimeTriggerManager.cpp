@@ -197,10 +197,28 @@ void TimeTriggerManager::removeItemInternal(TimeTrigger* trigger)
 void TimeTriggerManager::reconcileTrigger(TimeTrigger* trigger, double current)
 {
     if (trigger->length->floatValue() <= 0) { activeDurations.erase(trigger); return; }
-    const bool active = current >= trigger->time->doubleValue()
-        && current < trigger->time->doubleValue() + trigger->length->doubleValue();
+    const bool active = current >= getStartTime(trigger) && current < getEndTime(trigger);
     if (active) activeDurations.insert(trigger); else activeDurations.erase(trigger);
     trigger->setTimelineActive(active, false);
+}
+
+double TimeTriggerManager::onFrameGrid(double seconds) const
+{
+    const double steps = sequence->currentTime->unitSteps;
+    if (steps <= 0) return seconds;
+    const double frame = std::round(seconds * steps) / steps;
+    const double rounding = 2.0 * std::numeric_limits<float>::epsilon() * jmax(1.0, std::abs(seconds));
+    return std::abs(frame - seconds) <= jmin(rounding, 0.25 / steps) ? frame : seconds;
+}
+
+void TimeTriggerManager::frameGridChanged()
+{
+    // Only the triggers that move: indexing one again forgets that it was evaluated at the cursor.
+    std::vector<TimeTrigger*> moved;
+    for (const auto& indexed : indexedTriggers)
+        if (indexed.second.startTime != getStartTime(indexed.first) || indexed.second.endTime != getEndTime(indexed.first))
+            moved.push_back(indexed.first);
+    for (auto* trigger : moved) indexTrigger(trigger);
 }
 
 void TimeTriggerManager::indexTrigger(TimeTrigger* trigger)
@@ -212,12 +230,13 @@ void TimeTriggerManager::indexTrigger(TimeTrigger* trigger)
         removeItemInternal(trigger);
     }
     tickTriggersById[trigger->tickId] = trigger;
-    auto start = boundaries.emplace(trigger->time->doubleValue(), Boundary { trigger, true, order });
+    const double startTime = getStartTime(trigger), endTime = getEndTime(trigger);
+    auto start = boundaries.emplace(startTime, Boundary { trigger, true, order });
     const bool hasEnd = trigger->length->floatValue() > 0;
     if (hasEnd) durationTriggers.insert(trigger);
-    auto end = hasEnd ? boundaries.emplace(trigger->time->doubleValue() + trigger->length->doubleValue(),
+    auto end = hasEnd ? boundaries.emplace(endTime,
         Boundary { trigger, false, order }) : boundaries.end();
-    indexedTriggers.emplace(trigger, IndexedTrigger { start, end, hasEnd, order });
+    indexedTriggers.emplace(trigger, IndexedTrigger { start, end, hasEnd, order, startTime, endTime });
     reconcileTrigger(trigger, sequence->currentTime->doubleValue());
     publishTickList();
 }
@@ -315,8 +334,8 @@ bool TimeTriggerManager::processTimeChange(const Sequence::TimeChange& change, b
     // ordered event stream as point cues so transport-changing cues cancel them.
     if (includeFrom && !forward)
         for (auto* trigger : durationTriggers)
-            if (!trigger->collisionState && change.previousTime >= trigger->time->doubleValue()
-                && change.previousTime < trigger->time->doubleValue() + trigger->length->doubleValue())
+            if (!trigger->collisionState && change.previousTime >= getStartTime(trigger)
+                && change.previousTime < getEndTime(trigger))
             {
                 const auto indexed = indexedTriggers.find(trigger);
                 if (indexed != indexedTriggers.end())
@@ -357,21 +376,20 @@ bool TimeTriggerManager::processTimeChange(const Sequence::TimeChange& change, b
         // Point cues remain indexed and are never scanned here.
         for (auto* trigger : durationTriggers)
         {
-            const double start = trigger->time->doubleValue();
-            const double end = start + trigger->length->doubleValue();
+            const double start = getStartTime(trigger);
+            const double end = getEndTime(trigger);
             const bool crossedBoundary = (start > change.previousTime && start <= change.currentTime)
                 || (end > change.previousTime && end <= change.currentTime);
             if (!(forward && trigger->replayForwardSeek() && crossedBoundary)) syncDurations.insert(trigger);
         }
         for (auto* trigger : syncDurations)
         {
-            const bool active = change.currentTime >= trigger->time->doubleValue()
-                && change.currentTime < trigger->time->doubleValue() + trigger->length->doubleValue();
+            const bool active = change.currentTime >= getStartTime(trigger)
+                && change.currentTime < getEndTime(trigger);
             if (active == trigger->collisionState) continue;
             const auto indexed = indexedTriggers.find(trigger);
             if (indexed == indexedTriggers.end()) continue;
-            const double boundaryTime = trigger->time->doubleValue()
-                + ((forward != active) ? trigger->length->doubleValue() : 0.0);
+            const double boundaryTime = forward != active ? getEndTime(trigger) : getStartTime(trigger);
             actions.push_back({ boundaryTime, { trigger, active, indexed->second.order },
                 active, false, !forward && !active, eligible(trigger) });
         }
@@ -516,9 +534,9 @@ void TimeTriggerManager::buildTickList()
         TimeTrigger* trigger = indexed.first;
         SequenceTickTriggerList::Entry entry;
         entry.id = trigger->tickId;
-        entry.time = trigger->time->doubleValue();
+        entry.time = indexed.second.startTime;
         entry.hasLength = trigger->length->floatValue() > 0;
-        entry.end = entry.time + trigger->length->doubleValue();
+        entry.end = indexed.second.endTime;
         entry.order = static_cast<std::uint32_t>(indexed.second.order);
         entry.enabled = trigger->enabled->boolValue();
         entry.edgeToken = trigger->getTickEdgeToken();
