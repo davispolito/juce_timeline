@@ -86,8 +86,8 @@ void AudioLayer::setAudioProcessorGraph(AudioProcessorGraph* graph, AudioProcess
 
 	if (currentGraph != nullptr)
 	{
-		currentGraph->removeNode(graphID);
 		currentProcessor->clear();
+		currentGraph->removeNode(graphID); // deletes the processor
 		currentProcessor = nullptr;
 		channelsData = channelsCC.getJSONData();
 		metronomeData = metronomeCC.getJSONData();
