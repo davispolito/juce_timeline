@@ -46,13 +46,14 @@
 /** What the tick queues for the message thread. Plain data. */
 struct SequenceTickRecord
 {
-	enum Type : std::uint8_t { span, action, loopExit, nestedRefused, nestedGranted };
+	enum Type : std::uint8_t { span, action, loopExit, nestedRefused, nestedGranted, startedInside };
 
 	Type type = span;
 	bool active = false, point = false, evaluate = false, needsInactive = false;   // action
 	std::uint32_t count = 0;      // span: the number of action records that follow it
 	std::uint64_t target = 0;     // span, loopExit: TimeTriggerManager::tickId. action: TimeTrigger::tickId. nested: SequenceBlock::tickId
 	std::uint64_t edgeToken = 0;  // action
+	std::uint64_t manager = 0;    // startedInside: TimeTriggerManager::tickId; target is the trigger
 	std::uint64_t revision = 0, serial = 0;
 	std::int64_t outputFrame = 0;
 	double previous = 0.0;        // span
@@ -124,16 +125,17 @@ public:
 		trigger without a length, a disabled trigger or layer, a loop that lands in a span, a
 		seek while playing that lands in one, any later tick inside the span.
 
-		It is a report only. Nothing is sent to CMiX for it and nothing the trigger does runs
-		because of it; the message thread never hears of it. At the span's first frame
-		(offsetFrames 0) the ordinary crossing of the trigger is reported as well. */
+		The caller sends what starts the animation at the matching frame. The message thread hears
+		of it only for a trigger with an edgeToken (TimeTrigger::startedByTick), so that it does not
+		start the animation a second time. At the span's first frame (offsetFrames 0) the ordinary
+		crossing of the trigger is reported as well. */
 	struct StartedInside
 	{
 		std::int64_t outputFrame = 0;
 		std::uint64_t sequenceId = 0;    // SequenceTickNode::id
 		std::uint64_t managerId = 0;     // TimeTriggerManager::tickId
 		std::uint64_t triggerId = 0;     // TimeTrigger::tickId
-		std::uint64_t edgeToken = 0;     // what the trigger's classifier answered; nothing is sent for this report
+		std::uint64_t edgeToken = 0;     // what the trigger's classifier answered
 		std::int64_t startFrame = 0;     // the sequence frame playback begins on
 		std::int64_t triggerFrame = 0;   // the first whole frame at or after the trigger's time: the frame the tick fires it on, forwards
 		std::int64_t offsetFrames = 0;   // startFrame - triggerFrame, never negative

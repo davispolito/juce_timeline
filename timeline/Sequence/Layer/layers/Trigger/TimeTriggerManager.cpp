@@ -459,7 +459,7 @@ bool TimeTriggerManager::processTimeChange(const Sequence::TimeChange& change, b
         if (!trigger || !indexedTriggers.count(trigger)) continue;
         if (!action.point)
         {
-            if (action.active) { activeDurations.insert(trigger); trigger->begunByJump = action.jump; }
+            if (action.active) { activeDurations.insert(trigger); trigger->begunByJump = action.jump; trigger->startedByTick = false; }
             else activeDurations.erase(trigger);
         }
         else if (action.rewind) pointsAtCursor.erase(trigger);
@@ -652,13 +652,22 @@ void TimeTriggerManager::dispatchTickSpan(const TickSpan& span, const TickAction
         const TickAction& action = p.action;
         if (!action.point)
         {
-            if (action.active) { activeDurations.insert(trigger); trigger->begunByJump = false; }
+            if (action.active)
+            {
+                activeDurations.insert(trigger);
+                trigger->begunByJump = false;
+                // needsInactive: playback may have begun on this very frame, which the tick has seen to.
+                if (!action.needsInactive) trigger->startedByTick = false;
+            }
             else activeDurations.erase(trigger);
         }
         else if (action.evaluate && action.time == pointCursorTime) pointsAtCursor.insert(trigger);
 
         tickEdgeTokenInDispatch = action.edgeToken;
         trigger->setTimelineActive(action.active, action.evaluate, false);
+        // Playback began on its first frame, where the playhead had been put before: the visit is on
+        // already and has not run. It runs here, with the token, not once more later without it.
+        if (safeThis != nullptr && p.trigger != nullptr && !action.point && action.active && action.evaluate) trigger->evaluateCurrentVisit();
         tickEdgeTokenInDispatch = 0;
 
         if (safeThis == nullptr || safeSequence == nullptr) return;
@@ -671,6 +680,12 @@ void TimeTriggerManager::dispatchTickSpan(const TickSpan& span, const TickAction
             return;
         }
     }
+}
+
+void TimeTriggerManager::tickStartedInside(std::uint64_t triggerId)
+{
+    const auto found = tickTriggersById.find(triggerId);
+    if (found != tickTriggersById.end()) found->second->startedByTick = true;
 }
 
 void TimeTriggerManager::dispatchTickLoopExit(const TickSpan& span)

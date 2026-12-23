@@ -278,6 +278,10 @@ bool SequenceTickDriver::deliverTriggers()
 			if (auto* manager = TimeTriggerManager::findByTickId(r.target)) manager->dispatchTickLoopExit(span);
 			break;
 
+		case SequenceTickRecord::startedInside:
+			if (auto* manager = TimeTriggerManager::findByTickId(r.manager)) manager->tickStartedInside(r.target);
+			break;
+
 		case SequenceTickRecord::nestedRefused:
 		case SequenceTickRecord::nestedGranted:
 			if (auto* block = SequenceBlock::findByTickId(r.target))
@@ -529,8 +533,7 @@ void SequenceTickDriver::emitSpan(Walk& w, Sequence& s, const SequenceTickConten
 
 void SequenceTickDriver::emitStartedInside(Walk& w, Sequence& s, const SequenceTickContent& content, const Sequence::TickAdvance& a) noexcept
 {
-	// Playback begins at a.seconds: the triggers whose length holds that position. For the
-	// caller only; see StartedInside.
+	// Playback begins at a.seconds: the triggers whose length holds that position. See StartedInside.
 	for (const auto& list : content.triggerLayers)
 	{
 		if (!list->enabled) continue;
@@ -565,6 +568,16 @@ void SequenceTickDriver::emitStartedInside(Walk& w, Sequence& s, const SequenceT
 			event.triggerSeconds = entry.time;
 			event.lengthSeconds = entry.end - entry.time;
 			event.nested = a.nested;
+
+			if (entry.edgeToken != 0)
+			{
+				SequenceTickRecord record;
+				record.type = SequenceTickRecord::startedInside;
+				record.target = entry.id;
+				record.manager = list->managerId;
+				record.outputFrame = w.outputFrame;
+				pushRecord(record);
+			}
 
 			// Within a layer: by the trigger's time, then in the order the triggers were made.
 			int place = w.result.startedInside++;

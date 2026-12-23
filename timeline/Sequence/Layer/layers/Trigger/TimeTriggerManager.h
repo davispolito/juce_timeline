@@ -97,6 +97,8 @@ public:
 	void dispatchTickSpan(const TickSpan& span, const TickAction* actions, int numActions);
 	/** Message thread. Between the two spans of a loop: triggers with a length end their visit. */
 	void dispatchTickLoopExit(const TickSpan& span);
+	/** Message thread. Playback began inside this trigger's length: see TimeTrigger::startedByTick. */
+	void tickStartedInside(std::uint64_t triggerId);
 
 	/** Message thread, while dispatchTickSpan runs a trigger: its TickAction::edgeToken, so that
 		what is bound to CMiX does not send a second time. 0 otherwise. */

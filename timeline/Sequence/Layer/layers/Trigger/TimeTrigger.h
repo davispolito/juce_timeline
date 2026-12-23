@@ -50,6 +50,10 @@ public:
 		plays, or with an edit that put it under the playhead, not with its first frame. What
 		restarts an animation is not run then (Davis, 2026-12-17). */
 	bool begunByJump = false;
+	/** Playback began inside this trigger's length, and the tick has started what it starts at the
+		matching frame (SequenceTickDriver::StartedInside). Until its visit ends the message thread
+		leaves that out. */
+	bool startedByTick = false;
 
 	/** For the icon on its block. */
 	enum class Does { nothing, player, value, other };
