@@ -37,7 +37,9 @@ SequenceUI::SequenceUI(Sequence* sequence) :
 SequenceUI::~SequenceUI()
 {
 	item->removeAsyncContainerListener(this);
-	if (!Engine::mainEngine->isClearing && !inspectable.wasObjectDeleted()) item->removeAsyncSequenceListener(this);
+	//Engine::clear removes the sequence's UI before the sequence is cleared: clearing a playing sequence
+	//still notifies async sequence listeners, so this UI must be gone from them whatever isClearing says.
+	if (!inspectable.wasObjectDeleted()) item->removeAsyncSequenceListener(this);
 }
 
 void SequenceUI::resizedInternalHeader(Rectangle<int>& r)
