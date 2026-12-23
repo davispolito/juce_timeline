@@ -30,6 +30,14 @@ public:
 	//ui
 	FloatParameter * flagY;
 
+	/** cmixer: time and length sit on whole frames of the sequence, 1 / framesPerSecond apart. Every
+		way of setting them goes through setValue, which rounds to the nearest frame from now on (a
+		tie to the later one). A length above 0 keeps at least one frame here, so that the trigger
+		keeps its end. Called again with another rate, a value nobody has set in between is rounded
+		from what it was before the first rounding: 60, 10 and 60 again ends where it began.
+		Returns true if the time or the length moved. */
+	bool setFrameRate(int framesPerSecond);
+
 	// Tick-driven sequences (cmixer, send tick step 2).
 
 	/** Names this trigger in what the tick hands to the message thread. Never reused. */
@@ -64,4 +72,8 @@ public:
 	bool shouldEvaluateSeek(bool forward, bool playing, bool inherited) const;
 
 	DECLARE_TYPE("TimeTrigger");
+
+private:
+	struct Rounded { double from = 0, to = -1; };   // to -1: never rounded
+	Rounded roundedTime, roundedLength;
 };

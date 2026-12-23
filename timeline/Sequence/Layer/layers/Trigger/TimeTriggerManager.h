@@ -72,7 +72,8 @@ public:
 	std::shared_ptr<const SequenceTickTriggerList> tickList;
 	/** The thread that edits: builds the list from the triggers as they are now. */
 	void buildTickList();
-	/** The Sequence's fps or speed changed, and with it the times its frames are at. */
+	/** The Sequence's fps or speed changed. Another fps puts every trigger on the nearest frame of
+		the new grid and logs how many moved; another speed moves none. */
 	void frameGridChanged();
 	/** buildTickList, then the Sequence publishes. Called after every edit. */
 	void publishTickList();
@@ -125,8 +126,15 @@ private:
 		0.100000001 and would be crossed one frame after the playhead's 0.1. A time that is a whole
 		frame but for that rounding counts as that frame; any other time stays as it is. */
 	double onFrameGrid(double seconds) const;
+	/** Puts the trigger on the grid of the Sequence's fps, no later than its last frame. */
+	bool putOnFrames(TimeTrigger*);
+	void limitToSequence(TimeTrigger*);
+	void indexMovedTriggers();
+	int framesPerSecond = 0;   // the triggers are on
 	double getStartTime(TimeTrigger* t) const { return onFrameGrid(t->time->doubleValue()); }
-	double getEndTime(TimeTrigger* t) const { return onFrameGrid(t->time->doubleValue() + t->length->doubleValue()); }
+	/** A length that passes the end of the Sequence ends with it, so that what the trigger turned
+		on is turned off. The length itself keeps its value. */
+	double getEndTime(TimeTrigger* t) const { return onFrameGrid(jmin(t->time->doubleValue() + t->length->doubleValue(), sequence->totalTime->doubleValue())); }
 	void reconcileTrigger(TimeTrigger*, double time);
 	void refreshBoundaryOrder();
 	void reconcileDurations(double time);

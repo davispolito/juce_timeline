@@ -85,7 +85,7 @@ void TimeTriggerManager::addTriggerAt(float time, float flagY)
 
 void TimeTriggerManager::addItemInternal(TimeTrigger* t, var data)
 {
-	t->time->setRange(0, sequence->totalTime->floatValue());
+	putOnFrames(t);
 	indexTrigger(t);
 	if (items.getLast() != t && !isManipulatingMultipleItems) refreshBoundaryOrder();
 }
@@ -94,7 +94,7 @@ void TimeTriggerManager::addItemsInternal(Array<TimeTrigger*> items, var data)
 {
 	{
 		const ScopedValueSetter<bool> suspended(tickListSuspended, true);
-		for (auto& t : items) { t->time->setRange(0, sequence->totalTime->floatValue()); indexTrigger(t); }
+		for (auto& t : items) { putOnFrames(t); indexTrigger(t); }
 	}
 	publishTickList();
 }
@@ -211,7 +211,36 @@ double TimeTriggerManager::onFrameGrid(double seconds) const
     return std::abs(frame - seconds) <= jmin(rounding, 0.25 / steps) ? frame : seconds;
 }
 
+void TimeTriggerManager::limitToSequence(TimeTrigger* trigger)
+{
+    // The total time as it will be: a change of fps reaches the layers before it.
+    const double steps = jmax(1, sequence->fps->intValue());
+    const double total = sequence->totalTime->getStepSnappedValueFor(sequence->totalTime->doubleValue());
+    trigger->time->setRange(0, std::floor(total * steps + 1e-3) / steps);
+}
+
+bool TimeTriggerManager::putOnFrames(TimeTrigger* trigger)
+{
+    framesPerSecond = sequence->fps->intValue();
+    limitToSequence(trigger);
+    return trigger->setFrameRate(framesPerSecond);
+}
+
 void TimeTriggerManager::frameGridChanged()
+{
+    if (framesPerSecond != sequence->fps->intValue())
+    {
+        framesPerSecond = sequence->fps->intValue();
+        int moved = 0;
+        Array<TimeTrigger*> triggers;   // a copy: a time that changes sorts the items
+        triggers.addArray(items);
+        for (auto* trigger : triggers) if (putOnFrames(trigger)) ++moved;
+        if (moved > 0) NLOG(layer->niceName, moved << " trigger(s) moved to the nearest frame at " << framesPerSecond << " fps");
+    }
+    indexMovedTriggers();
+}
+
+void TimeTriggerManager::indexMovedTriggers()
 {
     // Only the triggers that move: indexing one again forgets that it was evaluated at the cursor.
     std::vector<TimeTrigger*> moved;
@@ -492,7 +521,10 @@ void TimeTriggerManager::sequencePlayStateChanged(Sequence*)
 
 void TimeTriggerManager::sequenceTotalTimeChanged(Sequence*)
 {
-    for (auto* trigger : items) trigger->time->setRange(0, sequence->totalTime->floatValue());
+    Array<TimeTrigger*> triggers;
+    triggers.addArray(items);
+    for (auto* trigger : triggers) limitToSequence(trigger);
+    indexMovedTriggers();   // the ends that were or are now cut off
 }
 
 void TimeTriggerManager::sequencePlayDirectionChanged(Sequence*) {}

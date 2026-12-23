@@ -64,7 +64,7 @@ void TimeTriggerManagerUI::placeTimeTriggerUI(TimeTriggerUI * ttui)
 	int triggerWidth = 0;
 	float length = ttui->item->length->floatValue();
 	if (length > 0.f)
-		triggerWidth = jmax(0, timeline->getXForTime(ttui->item->time->floatValue() + length) - tx);
+		triggerWidth = jmax(0, timeline->getXForTime(jmin(ttui->item->time->floatValue() + length, totalTime)) - tx);   // it ends with the sequence
 
 	if (tx + ttui->labelWidth > maxX && tx <= maxX)
 	{

@@ -69,6 +69,24 @@ TimeTrigger::~TimeTrigger()
 }
 
 
+bool TimeTrigger::setFrameRate(int framesPerSecond)
+{
+	const double steps = jmax(1, framesPerSecond);
+	auto round = [steps](FloatParameter* p, Rounded& rounded, double least)
+	{
+		const double before = p->doubleValue();
+		const double from = before == rounded.to ? rounded.from : before;
+		p->unitSteps = steps;
+		// A little later: a tie that came through float (0.02 as 0.0199999996) is still a tie.
+		p->setValue(from > 0 ? jmax(from + 1e-4 / steps, least) : from);
+		rounded = { from, p->doubleValue() };
+		return std::abs(rounded.to - before) > 1e-6;   // less is float rounding, not a move
+	};
+	const bool timeMoved = round(time, roundedTime, 0);
+	const bool lengthMoved = round(length, roundedLength, 1.0 / steps);
+	return timeMoved || lengthMoved;
+}
+
 void TimeTrigger::setMovePositionReferenceInternal()
 {
 	movePositionReference = Point<float>(time->floatValue(), flagY->floatValue());
