@@ -122,6 +122,7 @@ private:
 	double pointCursorTime = -1;
 	std::set<TimeTrigger*> pointsAtCursor;
 	void indexTrigger(TimeTrigger*);
+	bool isOnFirstFrame(TimeTrigger*, double seconds) const;
 	/** Trigger times come through float (the mouse, a snap to the playhead): 0.1 is stored as
 		0.100000001 and would be crossed one frame after the playhead's 0.1. A time that is a whole
 		frame but for that rounding counts as that frame; any other time stays as it is. */

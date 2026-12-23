@@ -87,6 +87,12 @@ bool TimeTrigger::setFrameRate(int framesPerSecond)
 	return timeMoved || lengthMoved;
 }
 
+void TimeTrigger::giveLength(double seconds)
+{
+	length->setValue(seconds);
+	givenLength = length->doubleValue();
+}
+
 void TimeTrigger::setMovePositionReferenceInternal()
 {
 	movePositionReference = Point<float>(time->floatValue(), flagY->floatValue());

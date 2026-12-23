@@ -48,13 +48,23 @@ void TimeTriggerManagerUI::resized()
 
 void TimeTriggerManagerUI::updateContent()
 {
-	for (auto &ttui : itemsUI)
-	{
-		placeTimeTriggerUI(ttui);
-		if(ttui->item->isSelected) ttui->toFront(true);
-		else ttui->toBack();
-	}
+	for (auto &ttui : itemsUI) placeTimeTriggerUI(ttui);
+	stackTriggers();
 }
+
+void TimeTriggerManagerUI::stackTriggers()
+{
+	Array<TimeTriggerUI*> order;
+	for (auto& ttui : itemsUI) if (!ttui->inspectable.wasObjectDeleted()) order.add(ttui);
+	std::stable_sort(order.begin(), order.end(), [](TimeTriggerUI* a, TimeTriggerUI* b)
+	{
+		if (a->item->isSelected != b->item->isSelected) return b->item->isSelected;
+		return a->item->time->floatValue() < b->item->time->floatValue();
+	});
+	for (auto* ttui : order) ttui->toFront(false);
+	if (transformer != nullptr) transformer->toFront(false);
+}
+
 
 void TimeTriggerManagerUI::placeTimeTriggerUI(TimeTriggerUI * ttui)
 {
@@ -64,7 +74,15 @@ void TimeTriggerManagerUI::placeTimeTriggerUI(TimeTriggerUI * ttui)
 	int triggerWidth = 0;
 	float length = ttui->item->length->floatValue();
 	if (length > 0.f)
-		triggerWidth = jmax(0, timeline->getXForTime(jmin(ttui->item->time->floatValue() + length, totalTime)) - tx);   // it ends with the sequence
+	{
+		const float end = ttui->item->time->floatValue() + length;
+		triggerWidth = jmax(0, timeline->getXForTime(jmin(end, totalTime)) - tx);   // it ends with the sequence
+		ttui->setBounds(ttui->layoutBlock(tx, triggerWidth, getWidth(), end > totalTime + .0005f).withHeight(getHeight()));
+		ttui->resized();
+		ttui->repaint();
+		return;
+	}
+	ttui->showAsPoint();
 
 	if (tx + ttui->labelWidth > maxX && tx <= maxX)
 	{
@@ -160,6 +178,9 @@ void TimeTriggerManagerUI::timeTriggerDragged(TimeTriggerUI * ttui, const MouseE
 	}
 	else if (ttui->draggingLength)
 	{
+		// The end is taken where it is drawn, also when the length itself goes on past the sequence's.
+		const float drawn = timeline->item->sequence->totalTime->floatValue() - ttui->timeAtMouseDown;
+		if (diffTime != 0) length = jmin(length, jmax(0.f, drawn));
 		if (e.mods.isShiftDown() || timeline->item->sequence->autoSnap->boolValue())
 			length = timeline->item->sequence->getClosestSnapTimeFor(snapTimes, ttui->timeAtMouseDown + length + diffTime) - ttui->timeAtMouseDown;
 		else
@@ -188,6 +209,7 @@ void TimeTriggerManagerUI::timeTriggerTimeChanged(TimeTriggerUI * ttui)
 void TimeTriggerManagerUI::timeTriggerDeselected(TimeTriggerUI* ttui)
 {
 	placeTimeTriggerUI(ttui);
+	stackTriggers();
 }
 
 void TimeTriggerManagerUI::selectionEnded(Array<Component*> selectedComponents)

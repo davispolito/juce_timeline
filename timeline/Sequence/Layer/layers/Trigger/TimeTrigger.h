@@ -38,6 +38,23 @@ public:
 		Returns true if the time or the length moved. */
 	bool setFrameRate(int framesPerSecond);
 
+	// Triggers as blocks (cmixer, docs/cmixer/trigger-blocks-plan.md).
+
+	/** What a new trigger's length is until something better is known. */
+	static constexpr double newLength = 2.0;
+	/** A length nobody chose: it may still follow what the trigger is aimed at. */
+	void giveLength(double seconds);
+	bool hasGivenLength() const { return givenLength > 0 && length->doubleValue() == givenLength; }
+
+	/** The visit of this trigger's length that goes on began with a jump into it while the sequence
+		plays, or with an edit that put it under the playhead, not with its first frame. What
+		restarts an animation is not run then (Davis, 2026-12-17). */
+	bool begunByJump = false;
+
+	/** For the icon on its block. */
+	enum class Does { nothing, player, value, other };
+	virtual Does whatItDoes() { return Does::nothing; }
+
 	// Tick-driven sequences (cmixer, send tick step 2).
 
 	/** Names this trigger in what the tick hands to the message thread. Never reused. */
@@ -76,4 +93,6 @@ public:
 private:
 	struct Rounded { double from = 0, to = -1; };   // to -1: never rounded
 	Rounded roundedTime, roundedLength;
+protected:
+	double givenLength = 0;
 };

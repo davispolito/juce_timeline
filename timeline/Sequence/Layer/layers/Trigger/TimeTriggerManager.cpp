@@ -80,6 +80,7 @@ void TimeTriggerManager::addTriggerAt(float time, float flagY)
 	TimeTrigger* t = createItem();
 	t->time->setValue(time);
 	t->flagY->setValue(flagY);
+	t->giveLength(TimeTrigger::newLength);
 	BaseManager::addItem(t);
 }
 
@@ -199,7 +200,14 @@ void TimeTriggerManager::reconcileTrigger(TimeTrigger* trigger, double current)
     if (trigger->length->floatValue() <= 0) { activeDurations.erase(trigger); return; }
     const bool active = current >= getStartTime(trigger) && current < getEndTime(trigger);
     if (active) activeDurations.insert(trigger); else activeDurations.erase(trigger);
+    if (active && !trigger->collisionState)
+        trigger->begunByJump = sequence->isPlaying->boolValue() && !isOnFirstFrame(trigger, current);
     trigger->setTimelineActive(active, false);
+}
+
+bool TimeTriggerManager::isOnFirstFrame(TimeTrigger* trigger, double seconds) const
+{
+    return std::abs(seconds - getStartTime(trigger)) < 0.5 / jmax(1.0, sequence->currentTime->unitSteps);
 }
 
 double TimeTriggerManager::onFrameGrid(double seconds) const
@@ -349,7 +357,7 @@ bool TimeTriggerManager::processTimeChange(const Sequence::TimeChange& change, b
     const bool cursorWasPublished = tickDriven && tickList != nullptr && tickList->hasCursor;
     const double low = jmin(change.previousTime, change.currentTime);
     const double high = jmax(change.previousTime, change.currentTime);
-    struct Action { double time; Boundary boundary; bool active; bool point; bool rewind; bool evaluate; };
+    struct Action { double time; Boundary boundary; bool active; bool point; bool rewind; bool evaluate; bool jump = false; };
     std::vector<Action> actions;
     std::set<TimeTrigger*> syncDurations;
     auto eligible = [&](TimeTrigger* t)
@@ -419,8 +427,13 @@ bool TimeTriggerManager::processTimeChange(const Sequence::TimeChange& change, b
             const auto indexed = indexedTriggers.find(trigger);
             if (indexed == indexedTriggers.end()) continue;
             const double boundaryTime = forward != active ? getEndTime(trigger) : getStartTime(trigger);
+            // While playing, a jump into the middle of a length does not restart an animation, unless
+            // the trigger itself says that such a jump counts (cmixer, begunByJump).
+            const bool inherits = (forward ? trigger->forwardSeek : trigger->backwardSeek)
+                ->getValueDataAsEnum<TimeTrigger::SeekEvaluation>() == TimeTrigger::inheritSeek;
             actions.push_back({ boundaryTime, { trigger, active, indexed->second.order },
-                active, false, !forward && !active, eligible(trigger) });
+                active, false, !forward && !active, eligible(trigger),
+                change.playing && inherits && !isOnFirstFrame(trigger, change.currentTime) });
         }
     }
     std::stable_sort(actions.begin(), actions.end(), [forward](const Action& a, const Action& b)
@@ -446,7 +459,8 @@ bool TimeTriggerManager::processTimeChange(const Sequence::TimeChange& change, b
         if (!trigger || !indexedTriggers.count(trigger)) continue;
         if (!action.point)
         {
-            if (action.active) activeDurations.insert(trigger); else activeDurations.erase(trigger);
+            if (action.active) { activeDurations.insert(trigger); trigger->begunByJump = action.jump; }
+            else activeDurations.erase(trigger);
         }
         else if (action.rewind) pointsAtCursor.erase(trigger);
         else if (action.evaluate && action.time == pointCursorTime) pointsAtCursor.insert(trigger);
@@ -638,7 +652,8 @@ void TimeTriggerManager::dispatchTickSpan(const TickSpan& span, const TickAction
         const TickAction& action = p.action;
         if (!action.point)
         {
-            if (action.active) activeDurations.insert(trigger); else activeDurations.erase(trigger);
+            if (action.active) { activeDurations.insert(trigger); trigger->begunByJump = false; }
+            else activeDurations.erase(trigger);
         }
         else if (action.evaluate && action.time == pointCursorTime) pointsAtCursor.insert(trigger);
 

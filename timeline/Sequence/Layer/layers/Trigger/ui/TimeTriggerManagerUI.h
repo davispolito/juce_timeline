@@ -33,6 +33,8 @@ public:
 
 	void resized() override;
 	void updateContent();
+	/** A later trigger lies over an earlier one, so that every start can be seen and taken; the selected ones on top. */
+	void stackTriggers();
 
 	void placeTimeTriggerUI(TimeTriggerUI *);
 
