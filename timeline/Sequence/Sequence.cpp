@@ -165,6 +165,10 @@ void Sequence::setCurrentTime(double time, bool forceOverPlaying, bool seekMode,
         const double previousValue = currentTime->doubleValue();
         // Playback ticks preserve the clock anchor; external position changes reset it.
         const bool externalChange = getCurrentThreadId() != getThreadId();
+        // cmixer: the thread worked this frame out before something put the playhead elsewhere. It
+        // used to be stored over that, and the jump was lost.
+        if (!externalChange && (kind == TimeChangeKind::Playback || kind == TimeChangeKind::Loop)
+            && playbackClockRevision != threadClockRevision) return;
         if (externalChange)
         {
             millisAtSetTime = Time::getMillisecondCounterHiRes();
@@ -767,6 +771,7 @@ void Sequence::run()
 		millisAtSetTime = startMillis;
 		targetTime = currentTime->doubleValue();
 		observedClockRevision = playbackClockRevision;
+		threadClockRevision = observedClockRevision;
 	}
 
 	followViewRange = viewEndTime->floatValue() - viewStartTime->floatValue();
@@ -784,6 +789,7 @@ void Sequence::run()
 			GenericScopedLock lock(sequenceTimeLock);
 			externalAnchorMillis = millisAtSetTime;
 			clockRevision = playbackClockRevision;
+			threadClockRevision = clockRevision;
 		}
 		const int currentFPS = fps->intValue();
 		const double currentSpeed = playSpeed->doubleValue();
@@ -806,6 +812,7 @@ void Sequence::run()
 			const double frameDeadlineMillis = clock.deadlineForFrame(frame);
 			{
 				GenericScopedLock lock(sequenceTimeLock);
+				if (playbackClockRevision != clockRevision) continue;   // cmixer: put elsewhere meanwhile; count on from there
 				targetTime = frameTime;
 			}
 

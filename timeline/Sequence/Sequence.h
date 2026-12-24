@@ -88,6 +88,7 @@ public:
 	//double timeAtSetTime;
 	double millisAtSetTime;
 	std::uint64_t playbackClockRevision;
+	std::uint64_t threadClockRevision = 0;   // cmixer, under sequenceTimeLock: what the Sequence thread's next frame was worked out from
 	double targetTime;
 	float prevSpeed;
 
