@@ -84,6 +84,8 @@ bool TimeTrigger::setFrameRate(int framesPerSecond)
 	};
 	const bool timeMoved = round(time, roundedTime, 0);
 	const bool lengthMoved = round(length, roundedLength, 1.0 / steps);
+	round(fades.fadeIn, roundedFadeIn, 0);
+	round(fades.fadeOut, roundedFadeOut, 0);
 	return timeMoved || lengthMoved;
 }
 

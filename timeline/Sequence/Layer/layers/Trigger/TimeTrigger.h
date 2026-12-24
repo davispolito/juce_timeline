@@ -55,6 +55,9 @@ public:
 		leaves that out. */
 	bool startedByTick = false;
 
+	/** Shown and used while the trigger has a length. */
+	TriggerFades fades;
+
 	/** For the icon on its block. */
 	enum class Does { nothing, player, value, other };
 	virtual Does whatItDoes() { return Does::nothing; }
@@ -96,7 +99,7 @@ public:
 
 private:
 	struct Rounded { double from = 0, to = -1; };   // to -1: never rounded
-	Rounded roundedTime, roundedLength;
+	Rounded roundedTime, roundedLength, roundedFadeIn, roundedFadeOut;
 protected:
 	double givenLength = 0;
 };

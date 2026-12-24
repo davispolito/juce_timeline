@@ -40,6 +40,7 @@
 #include "timeline/Sequence/Layer/layers/video/VideoLayerClipManager.cpp"
 #include "timeline/Sequence/Layer/layers/video/VideoLayer.cpp"
 
+#include "timeline/Sequence/Layer/layers/Trigger/TriggerFades.cpp"
 #include "timeline/Sequence/Layer/layers/Trigger/TimeTrigger.cpp"
 #include "timeline/Sequence/Layer/layers/Trigger/TimeTriggerManager.cpp"
 #include "timeline/Sequence/Layer/layers/Trigger/TriggerLayer.cpp"

@@ -98,6 +98,7 @@ using namespace juce;
 #include "timeline/Sequence/Layer/layers/video/VideoLayer.h"
 
 
+#include "timeline/Sequence/Layer/layers/Trigger/TriggerFades.h"
 #include "timeline/Sequence/Layer/layers/Trigger/TimeTrigger.h"
 #include "timeline/Sequence/Layer/layers/Trigger/TimeTriggerManager.h"
 #include "timeline/Sequence/Layer/layers/Trigger/TriggerLayer.h"
