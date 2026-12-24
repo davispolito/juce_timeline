@@ -31,6 +31,33 @@ TriggerFades::TriggerFades() :
 
 TriggerFades::~TriggerFades()
 {
+	for (auto* curve : { inCurve.get(), outCurve.get() }) if (curve != nullptr) listeners.call(&Listener::fadeCurveGoes, curve);
+}
+
+BlockTransitions::Fades TriggerFades::fitted(double blockLength) const
+{
+	return BlockTransitions::fit({ fadeIn->doubleValue(), fadeOut->doubleValue() }, blockLength);
+}
+
+double TriggerFades::levelAt(double at, double blockLength) const
+{
+	const auto custom = [](Automation& curve, double progress)
+	{
+		const double drawn = curve.getValueAtPosition((float)progress);
+		return std::isfinite(drawn) ? jlimit(0.0, 1.0, drawn) : 1.0;
+	};
+	const auto fades = fitted(blockLength);
+	if (at < fades.in)
+	{
+		const double progress = at / fades.in;
+		return inCurve != nullptr ? custom(*inCurve, progress) : presetProgress(inWas, progress);
+	}
+	if (fades.out > 0 && at > blockLength - fades.out)
+	{
+		const double progress = jmin(1.0, (at - (blockLength - fades.out)) / fades.out);
+		return outCurve != nullptr ? custom(*outCurve, progress) : 1.0 - presetProgress(outWas, progress);
+	}
+	return 1.0;
 }
 
 double TriggerFades::presetProgress(Shape shape, double x)
@@ -71,6 +98,7 @@ void TriggerFades::shapeChanged(EnumParameter* shape, Shape& was, std::unique_pt
 	if (now != custom)
 	{
 		discarded = curve->getJSONData();
+		listeners.call(&Listener::fadeCurveGoes, curve.get());
 		removeChildControllableContainer(curve.get());
 		curve.reset();
 		return;

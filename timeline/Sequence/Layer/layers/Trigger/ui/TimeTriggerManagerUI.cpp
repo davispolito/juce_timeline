@@ -23,6 +23,14 @@ TimeTriggerManagerUI::TimeTriggerManagerUI(TriggerLayerTimeline * _timeline, Tim
 
 	manager->selectionManager->addSelectionListener(this);
 
+	fadeReadout.setInterceptsMouseClicks(false, false);
+	fadeReadout.setAlwaysOnTop(true);
+	fadeReadout.setFont(12.f);
+	fadeReadout.setJustificationType(Justification::centred);
+	fadeReadout.setColour(Label::backgroundColourId, Colours::black.withAlpha(.85f));
+	fadeReadout.setColour(Label::textColourId, YELLOW_COLOR);
+	addChildComponent(fadeReadout);
+
 	resizeOnChildBoundsChanged = false;
 	addExistingItems();
 }
@@ -73,6 +81,8 @@ void TimeTriggerManagerUI::placeTimeTriggerUI(TimeTriggerUI * ttui)
 	int maxX = timeline->getXForTime(totalTime);
 	int triggerWidth = 0;
 	float length = ttui->item->length->floatValue();
+	const double viewed = timeline->item->sequence->viewEndTime->doubleValue() - timeline->item->sequence->viewStartTime->doubleValue();
+	ttui->pixelsPerSecond = viewed > 0 ? timeline->getWidth() / viewed : 0;
 	if (length > 0.f)
 	{
 		const float end = ttui->item->time->floatValue() + length;
@@ -210,6 +220,22 @@ void TimeTriggerManagerUI::timeTriggerDeselected(TimeTriggerUI* ttui)
 {
 	placeTimeTriggerUI(ttui);
 	stackTriggers();
+}
+
+void TimeTriggerManagerUI::timeTriggerFadeDragged(TimeTriggerUI* ttui, TriggerFadeHandle* handle)
+{
+	fadeReadout.setVisible(handle != nullptr);
+	if (handle == nullptr) return;
+
+	const String text = ttui->fadeText(handle == &ttui->fadeInHandle);
+	fadeReadout.setText(text, dontSendNotification);
+	const auto block = getLocalArea(ttui, ttui->flagRect), at = getLocalArea(ttui, handle->getBounds());
+	const int width = fadeReadout.getFont().getStringWidth(text) + 14, height = 16;
+	// Above the block, below it, or, in a low layer, over it beside the handle.
+	const int y = block.getY() >= height + 1 ? block.getY() - height - 1 : block.getBottom() + 1 + height <= getHeight() ? block.getBottom() + 1 : block.getY() + 2;
+	const bool over = y == block.getY() + 2;
+	const int x = !over ? at.getCentreX() - width / 2 : at.getRight() + 4 + width <= getWidth() ? at.getRight() + 4 : at.getX() - 4 - width;
+	fadeReadout.setBounds(jlimit(0, jmax(0, getWidth() - width), x), y, width, height);
 }
 
 void TimeTriggerManagerUI::selectionEnded(Array<Component*> selectedComponents)

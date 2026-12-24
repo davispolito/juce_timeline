@@ -37,6 +37,7 @@ public:
 		from what it was before the first rounding: 60, 10 and 60 again ends where it began.
 		Returns true if the time or the length moved. */
 	bool setFrameRate(int framesPerSecond);
+	double getFrameRate() const { return time->unitSteps > 0 ? time->unitSteps : 60.0; }
 
 	// Triggers as blocks (cmixer, docs/cmixer/trigger-blocks-plan.md).
 

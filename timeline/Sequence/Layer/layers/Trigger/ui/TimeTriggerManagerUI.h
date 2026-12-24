@@ -50,6 +50,9 @@ public:
 	void timeTriggerDragged(TimeTriggerUI * ttui, const MouseEvent &e) override;
 	void timeTriggerTimeChanged(TimeTriggerUI* ttui) override;
 	void timeTriggerDeselected(TimeTriggerUI * ttui) override;
+	/** Says how long the fade is, beside its handle: the block is too small for it. */
+	void timeTriggerFadeDragged(TimeTriggerUI* ttui, TriggerFadeHandle* handle) override;
+	Label fadeReadout;
 
 
 	void selectionEnded(Array<Component *> selectedComponents) override;

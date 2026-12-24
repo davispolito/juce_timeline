@@ -22,6 +22,8 @@ TimeTriggerUI::TimeTriggerUI(TimeTrigger * _tt) :
 
 	lockUI.reset(item->isUILocked->createToggle(ImageCache::getFromMemory(OrganicUIBinaryData::padlock_png, OrganicUIBinaryData::padlock_pngSize)));
 	addAndMakeVisible(lockUI.get());
+	addChildComponent(fadeInHandle);
+	addChildComponent(fadeOutHandle);
 
 	removeBT->setVisible(item->isSelected);
 	enabledBT->setVisible(item->isSelected);
@@ -42,6 +44,8 @@ void TimeTriggerUI::showAsPoint()
 	endIsCut = false;
 	besideRect = iconRect = {};
 	itemLabel.setVisible(true);
+	if (warningUI != nullptr) warningUI->setBounds({});
+	updateFadeHandles();
 }
 
 Rectangle<int> TimeTriggerUI::layoutBlock(int x, int bodyWidth, int viewWidth, bool cut)
@@ -82,6 +86,8 @@ void TimeTriggerUI::resizedBlock()
 	Rectangle<int>& name = nameInside ? inside : outside;
 	iconRect = name.removeFromLeft(iconWidth);
 	itemLabel.setBounds(name.removeFromLeft(textWidth));
+	if (warningUI != nullptr) warningUI->setBounds(iconRect.withSizeKeepingCentre(14, 14));   // in place of the icon
+	updateFadeHandles();
 
 	if (!item->isSelected) return;
 	Rectangle<int> p = (buttonsInside ? inside : outside).reduced(0, 2);
@@ -91,6 +97,189 @@ void TimeTriggerUI::resizedBlock()
 	if (itemColorUI != nullptr) itemColorUI->setBounds(p.removeFromLeft(16).reduced(1));
 	p.removeFromLeft(2);
 	if (removeBT != nullptr) removeBT->setBounds(p.removeFromLeft(16));
+}
+
+float TimeTriggerUI::yForLevel(double level) const
+{
+	return (float)(flagRect.getBottom() - 1 - level * (blockHeight - 2));
+}
+
+void TimeTriggerUI::paintFades(Graphics& g)
+{
+	if (!item->fades.isUsed() || pixelsPerSecond <= 0) return;
+	const double length = item->length->doubleValue();
+	const auto fades = item->fades.fitted(length);
+	Graphics::ScopedSaveState state(g);
+	if (!g.reduceClipRegion(flagRect)) return;
+	const auto seen = g.getClipBounds().toDouble().expanded(2);
+
+	const auto ramp = [&](double start, double end, bool incoming)
+	{
+		const double left = flagRect.getX() + start * pixelsPerSecond, right = flagRect.getX() + end * pixelsPerSecond;
+		const double from = jmax(left, seen.getX()), to = jmin(right, seen.getRight());
+		if (end <= start || to <= from) return;
+
+		Path line;
+		const auto add = [&](double x)
+		{
+			// Never quite the end: there the level may step to what comes after.
+			const double at = jlimit(start, end - (end - start) * 1e-6, (x - flagRect.getX()) / pixelsPerSecond);
+			const float y = yForLevel(item->fades.levelAt(at, length));
+			if (x == from) line.startNewSubPath((float)x, y); else line.lineTo((float)x, y);
+		};
+		add(from);
+		for (double x = std::floor(from) + 1; x < to; x += 1) add(x);
+		add(to);
+		if (to == right) line.lineTo((float)right, yForLevel(incoming ? 1 : 0));
+
+		Path missing = line;   // what the fade takes away
+		missing.lineTo((float)to, (float)flagRect.getY());
+		missing.lineTo((float)from, (float)flagRect.getY());
+		missing.closeSubPath();
+		g.setColour(Colours::black.withAlpha(.55f));
+		g.fillPath(missing);
+		g.setColour(YELLOW_COLOR.withAlpha(item->enabled->boolValue() ? .9f : .4f));
+		g.strokePath(line, PathStrokeType(1.5f));
+	};
+	ramp(0, fades.in, true);
+	ramp(length - fades.out, length, false);
+}
+
+void TimeTriggerUI::updateFadeHandles()
+{
+	if (inspectable.wasObjectDeleted()) return;
+	const bool dragged = fadeInHandle.isMouseButtonDown() || fadeOutHandle.isMouseButtonDown();
+	const bool shown = dragged || (isBlock && triggerWidth >= fadesFrom && pixelsPerSecond > 0
+		&& !item->isUILocked->boolValue() && (item->isSelected || isMouseOver(true)));
+	if (!shown)
+	{
+		fadeInHandle.setVisible(false);
+		fadeOutHandle.setVisible(false);
+		return;
+	}
+
+	const double length = item->length->doubleValue();
+	const auto fades = item->fades.fitted(length);
+	const int half = TriggerFadeHandle::size / 2;
+	const int least = flagRect.getX() + half, most = jmin(lengthRect.getX(), flagRect.getRight()) - half;
+	const double inX = flagRect.getX() + fades.in * pixelsPerSecond, outX = flagRect.getX() + (length - fades.out) * pixelsPerSecond;
+	int in = jlimit(least, most, roundToInt(inX)), out = jlimit(least, most, roundToInt(outX));
+	if (out - in < 2 * half)   // side by side where they meet
+	{
+		in = jlimit(least, most - 2 * half, (in + out) / 2 - half);
+		out = in + 2 * half;
+	}
+	const auto place = [&](TriggerFadeHandle& handle, int x, double wanted)
+	{
+		handle.setBounds(x - half, flagRect.getY(), 2 * half, 2 * half);
+		handle.setVisible(wanted <= flagRect.getRight() + 1 || !endIsCut);   // it may lie past the end of the sequence
+		handle.toFront(false);
+	};
+	place(fadeInHandle, in, inX);
+	place(fadeOutHandle, out, outX);
+}
+
+String TimeTriggerUI::fadeText(bool incoming) const
+{
+	const double seconds = incoming ? item->fades.fadeIn->doubleValue() : item->fades.fadeOut->doubleValue();
+	const int frames = roundToInt(seconds * item->getFrameRate());
+	return String(incoming ? "Fade in " : "Fade out ") + String(frames) + (frames == 1 ? " frame (" : " frames (") + String(seconds, 2) + " s)";
+}
+
+void TimeTriggerUI::addFadeItems(PopupMenu& menu, bool incoming) const
+{
+	const auto now = (incoming ? item->fades.inShape : item->fades.outShape)->getValueDataAsEnum<TriggerFades::Shape>();
+	const int first = incoming ? fadeInShapes : fadeOutShapes;
+	menu.addItem(first + TriggerFades::linear, "Linear", true, now == TriggerFades::linear);
+	menu.addItem(first + TriggerFades::easeIn, "Ease in", true, now == TriggerFades::easeIn);
+	menu.addItem(first + TriggerFades::easeOut, "Ease out", true, now == TriggerFades::easeOut);
+	menu.addItem(first + TriggerFades::sCurve, "S-curve", true, now == TriggerFades::sCurve);
+	menu.addSeparator();
+	menu.addItem(first + TriggerFades::custom, now == TriggerFades::custom ? "Edit custom curve..." : "Custom: draw it...", true, now == TriggerFades::custom);
+}
+
+void TimeTriggerUI::showFadeMenu(bool withIn, bool withOut)
+{
+	PopupMenu menu;
+	if (withIn && withOut)
+	{
+		PopupMenu in, out;
+		addFadeItems(in, true);
+		addFadeItems(out, false);
+		menu.addSubMenu("Fade in shape", in);
+		menu.addSubMenu("Fade out shape", out);
+		menu.addSeparator();
+		menu.addItem(noFades, "Remove fades", item->fades.isUsed());
+	}
+	else addFadeItems(menu, withIn);
+	Component::SafePointer<TimeTriggerUI> safe(this);
+	menu.showMenuAsync(PopupMenu::Options(), [safe](int result) { if (safe != nullptr && result > 0) safe->fadeMenuResult(result); });
+}
+
+void TimeTriggerUI::fadeMenuResult(int result)
+{
+	if (inspectable.wasObjectDeleted() || item->isUILocked->boolValue()) return;
+	TriggerFades& fades = item->fades;
+	if (result == noFades)
+	{
+		Array<UndoableAction*> actions;
+		for (auto* p : { fades.fadeIn, fades.fadeOut })
+			if (p->doubleValue() > 0) actions.add(p->setUndoableValue(p->doubleValue(), 0.0, true));
+		if (!actions.isEmpty()) UndoMaster::getInstance()->performActions("Remove fades of \"" + item->niceName + "\"", actions);
+		return;
+	}
+	const bool incoming = result < fadeOutShapes;
+	const int shape = result - (incoming ? fadeInShapes : fadeOutShapes);
+	auto* p = incoming ? fades.inShape : fades.outShape;
+	if ((int)p->getValueData() != shape)
+		for (auto* option : p->enumValues) if ((int)option->value == shape) { p->setUndoableValue(p->getValueKey(), option->key); break; }
+	if (shape == TriggerFades::custom) TriggerFadeCurveEditor::open(fades, incoming, *this, (incoming ? fadeInHandle : fadeOutHandle).getBounds());
+}
+
+void TimeTriggerUI::fadeMouseDown()
+{
+	const double rate = item->getFrameRate();
+	const auto fades = item->fades.fitted(item->length->doubleValue());
+	const int length = roundToInt(item->length->doubleValue() * rate);
+	fadeMoved = false;
+	fadeInBefore = item->fades.fadeIn->doubleValue();
+	fadeOutBefore = item->fades.fadeOut->doubleValue();
+	fadeInAtMouseDown = roundToInt(fades.in * rate);
+	fadeOutAtMouseDown = jmin(roundToInt(fades.out * rate), length - fadeInAtMouseDown);
+	pixelsPerFrameAtMouseDown = pixelsPerSecond / rate;
+}
+
+void TimeTriggerUI::fadeMouseDrag(bool incoming, int pixels)
+{
+	if (pixelsPerFrameAtMouseDown <= 0 || (!fadeMoved && pixels == 0)) return;
+	fadeMoved = true;
+
+	// Each goes as far as the other one. The other is set too: if they did not fit, they do from now on.
+	const double rate = item->getFrameRate();
+	const int length = roundToInt(item->length->doubleValue() * rate);
+	const int moved = roundToInt(pixels / pixelsPerFrameAtMouseDown);
+	int in = fadeInAtMouseDown, out = fadeOutAtMouseDown;
+	if (incoming) in = jlimit(0, jmax(0, length - out), in + moved);
+	else out = jlimit(0, jmax(0, length - in), out - moved);
+	item->fades.fadeIn->setValue(in / rate);
+	item->fades.fadeOut->setValue(out / rate);
+
+	updateFadeHandles();
+	repaint();
+	triggerUIListeners.call(&TimeTriggerUIListener::timeTriggerFadeDragged, this, incoming ? &fadeInHandle : &fadeOutHandle);
+}
+
+void TimeTriggerUI::fadeMouseUp()
+{
+	triggerUIListeners.call(&TimeTriggerUIListener::timeTriggerFadeDragged, this, nullptr);
+	updateFadeHandles();
+	if (!fadeMoved) return;
+	fadeMoved = false;
+	Array<UndoableAction*> actions;
+	const auto add = [&](FloatParameter* p, double before) { if (p->doubleValue() != before) actions.add(p->setUndoableValue(before, p->doubleValue(), true)); };
+	add(item->fades.fadeIn, fadeInBefore);
+	add(item->fades.fadeOut, fadeOutBefore);
+	if (!actions.isEmpty()) UndoMaster::getInstance()->performActions("Fade \"" + item->niceName + "\"", actions);
 }
 
 void TimeTriggerUI::drawIcon(Graphics& g, Rectangle<float> area, TimeTrigger::Does does)
@@ -139,6 +328,8 @@ void TimeTriggerUI::paintBlock(Graphics& g)
 		g.fillRect(flagRect);
 	}
 
+	paintFades(g);
+
 	Colour edge = c.brighter(.5f);
 	if (item->isSelected) edge = HIGHLIGHT_COLOR;
 	else if (item->isPreselected) edge = PRESELECT_COLOR;
@@ -166,7 +357,7 @@ void TimeTriggerUI::paintBlock(Graphics& g)
 	g.fillRoundedRectangle(besideRect.toFloat(), 2.f);
 
 	g.setColour(TEXT_COLOR.withAlpha(enabled ? 1.f : .5f));
-	drawIcon(g, iconRect.toFloat(), does);
+	if (warningUI == nullptr || !warningUI->isVisible()) drawIcon(g, iconRect.toFloat(), does);
 }
 
 void TimeTriggerUI::paint(Graphics & g)
@@ -255,6 +446,19 @@ void TimeTriggerUI::updateSizeFromName()
 
 void TimeTriggerUI::mouseDown(const MouseEvent& e)
 {
+	const bool onIn = e.eventComponent == &fadeInHandle, onOut = e.eventComponent == &fadeOutHandle;
+	if (e.mods.isRightButtonDown() && isBlock)   // Ctrl and drag trims the start
+	{
+		if (!item->isUILocked->boolValue()) showFadeMenu(!onOut, !onIn);
+		return;
+	}
+	if (onIn || onOut)
+	{
+		InspectableContentComponent::mouseDown(e);
+		fadeMouseDown();
+		return;
+	}
+
 	BaseItemUI::mouseDown(e);
 
 	flagYAtMouseDown = item->flagY->floatValue();
@@ -272,6 +476,12 @@ void TimeTriggerUI::mouseDown(const MouseEvent& e)
 void TimeTriggerUI::mouseDrag(const MouseEvent & e)
 {
 	if (itemLabel.isBeingEdited()) return;
+	if (e.eventComponent == &fadeInHandle || e.eventComponent == &fadeOutHandle)
+	{
+		if (e.mods.isLeftButtonDown() && !item->isUILocked->boolValue())
+			fadeMouseDrag(e.eventComponent == &fadeInHandle, e.getDistanceFromDragStartX());
+		return;
+	}
 
 	BaseItemUI::mouseDrag(e);
 	
@@ -293,6 +503,13 @@ void TimeTriggerUI::mouseDrag(const MouseEvent & e)
 
 void TimeTriggerUI::mouseUp(const MouseEvent & e)
 {
+	if (e.eventComponent == &fadeInHandle || e.eventComponent == &fadeOutHandle)
+	{
+		fadeMouseUp();
+		return;
+	}
+	if (e.mods.isRightButtonDown() && isBlock) return;   // it opened the menu
+
 	BaseItemUI::mouseUp(e);
 
 	if (item->isUILocked->boolValue()) return;
@@ -312,6 +529,18 @@ void TimeTriggerUI::mouseUp(const MouseEvent & e)
 			actions.add(item->time->setUndoableValue(timeAtMouseDown, item->time->floatValue(), true));
 	}
 	if (!actions.isEmpty()) UndoMaster::getInstance()->performActions("Move Trigger \"" + item->niceName + "\"", actions);
+}
+
+void TimeTriggerUI::mouseEnter(const MouseEvent& e)
+{
+	BaseItemUI::mouseEnter(e);
+	updateFadeHandles();
+}
+
+void TimeTriggerUI::mouseExit(const MouseEvent& e)
+{
+	BaseItemUI::mouseExit(e);
+	updateFadeHandles();
 }
 
 void TimeTriggerUI::mouseMove(const MouseEvent& e)
@@ -341,6 +570,11 @@ void TimeTriggerUI::controllableFeedbackUpdateInternal(Controllable * c)
 		repaint();
 	} else if (c == item->isUILocked)
 	{
+		updateFadeHandles();
+		repaint();
+	} else if (c->parentContainer == &item->fades)
+	{
+		updateFadeHandles();
 		repaint();
 	}
 	else repaint(); // Duration feedback is optional and appears only for nonzero lengths.

@@ -134,6 +134,7 @@ using namespace juce;
 #include "timeline/Sequence/Layer/layers/video/ui/VideoLayerPanel.h"
 #include "timeline/Sequence/Layer/layers/video/ui/VideoLayerTimeline.h"
 
+#include "timeline/Sequence/Layer/layers/Trigger/ui/TriggerFadeUI.h"
 #include "timeline/Sequence/Layer/layers/Trigger/ui/TimeTriggerUI.h"
 #include "timeline/Sequence/Layer/layers/Trigger/ui/TimeTriggerMultiTransformer.h"
 #include "timeline/Sequence/Layer/layers/Trigger/ui/TriggerLayerPanel.h"

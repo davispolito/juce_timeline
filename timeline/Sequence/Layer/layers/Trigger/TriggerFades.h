@@ -35,6 +35,13 @@ public:
 
 	bool isUsed() const { return fadeIn->doubleValue() > 0 || fadeOut->doubleValue() > 0; }
 
+	/** Fade in and out as they are used in a block of this length, in seconds: shrunk in proportion if
+		they do not fit. */
+	BlockTransitions::Fades fitted(double blockLength) const;
+	/** The level the send tick works out (TableFade::levelAt), `at` seconds into a block of this length.
+		For drawing it: the message thread only. */
+	double levelAt(double at, double blockLength) const;
+
 	/** How far a fade with a preset shape has come, 0 to 1, when `progress` (0 to 1) of its time is over. */
 	static double presetProgress(Shape shape, double progress);
 
@@ -44,6 +51,15 @@ public:
 	void loadSavedData(var data);
 
 	void onContainerParameterChanged(Parameter* p) override;
+
+	class Listener
+	{
+	public:
+		virtual ~Listener() {}
+		/** Called just before inCurve or outCurve is deleted. */
+		virtual void fadeCurveGoes(Automation*) = 0;
+	};
+	ListenerList<Listener> listeners;
 
 private:
 	Shape inWas = linear, outWas = linear;   // before the last change

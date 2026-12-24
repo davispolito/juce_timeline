@@ -50,6 +50,21 @@ public:
 	/** The bounds of a block that begins at x, in a view that is viewWidth wide. */
 	Rectangle<int> layoutBlock(int x, int bodyWidth, int viewWidth, bool cut);
 	void showAsPoint();
+	double pixelsPerSecond = 0;
+
+	// The fades of a block: drawn on its body, dragged by a handle where each is full (cmixer).
+	static constexpr int fadesFrom = 36;   // pixels: a shorter body has no handles
+	TriggerFadeHandle fadeInHandle, fadeOutHandle;
+	void updateFadeHandles();
+	/** Where a level is drawn. */
+	float yForLevel(double level) const;
+	void paintFades(Graphics& g);
+	String fadeText(bool incoming) const;
+
+	enum FadeMenu { fadeInShapes = 1, fadeOutShapes = 11, noFades = 20 };   // plus TriggerFades::Shape
+	void addFadeItems(PopupMenu& menu, bool incoming) const;
+	void showFadeMenu(bool withIn, bool withOut);
+	void fadeMenuResult(int result);
 
 	void paint(Graphics &g) override;
 	void resized() override;
@@ -68,6 +83,8 @@ public:
 	void mouseDrag(const MouseEvent &e) override;
 	void mouseUp(const MouseEvent &e) override;
 	void mouseMove(const MouseEvent &e) override;
+	void mouseEnter(const MouseEvent &e) override;
+	void mouseExit(const MouseEvent &e) override;
 
 	void containerChildAddressChangedAsync(ControllableContainer *) override;
 	void controllableFeedbackUpdateInternal(Controllable *) override;
@@ -81,10 +98,20 @@ public:
 		virtual void timeTriggerMouseDown(TimeTriggerUI*, const MouseEvent&) {}
 		virtual void timeTriggerDragged(TimeTriggerUI*, const MouseEvent&) {}
 		virtual void timeTriggerDeselected(TimeTriggerUI *) {}
+		/** One of its fades is being dragged; null: no longer. */
+		virtual void timeTriggerFadeDragged(TimeTriggerUI*, TriggerFadeHandle*) {}
 	};
 
 	ListenerList<TimeTriggerUIListener> triggerUIListeners;
 	void addTriggerUIListener(TimeTriggerUIListener* newListener) { triggerUIListeners.add(newListener); }
 	void removeTriggerUIListener(TimeTriggerUIListener* listener) { triggerUIListeners.remove(listener); }
 
+private:
+	// While a fade is dragged. The frames are those drawn when it began.
+	bool fadeMoved = false;
+	int fadeInAtMouseDown = 0, fadeOutAtMouseDown = 0;
+	double fadeInBefore = 0, fadeOutBefore = 0, pixelsPerFrameAtMouseDown = 0;
+	void fadeMouseDown();
+	void fadeMouseDrag(bool incoming, int pixels);
+	void fadeMouseUp();
 };

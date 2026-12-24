@@ -79,6 +79,7 @@
 #include "timeline/Sequence/Layer/layers/video/ui/VideoLayerTimeline.cpp"
 
 
+#include "timeline/Sequence/Layer/layers/Trigger/ui/TriggerFadeUI.cpp"
 #include "timeline/Sequence/Layer/layers/Trigger/ui/TimeTriggerUI.cpp"
 #include "timeline/Sequence/Layer/layers/Trigger/ui/TimeTriggerMultiTransformer.cpp"
 #include "timeline/Sequence/Layer/layers/Trigger/ui/TriggerLayerPanel.cpp"
