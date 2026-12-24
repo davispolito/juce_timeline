@@ -667,7 +667,9 @@ void Sequence::onContainerParameterChangedInternal(Parameter* p)
 		// Starting to play is a new anchor: the tick counts from the first frame it sees it.
 		if (tickDriven.load()) publishTransport(isPlaying->boolValue());
 
+		WeakReference<ControllableContainer> safeThis(this);
 		sequenceListeners.call(&SequenceListener::sequencePlayStateChanged, this);
+		if (safeThis == nullptr) return; // cmixer: a listener deleted this sequence
 		if (!isClearing && (Engine::mainEngine == nullptr || !Engine::mainEngine->isClearing))
 			sequenceNotifier.addMessage(new SequenceEvent(SequenceEvent::PLAY_STATE_CHANGED, this));
 
@@ -838,6 +840,9 @@ void Sequence::run()
 				if (playbackClockRevision != clockRevision) continue;   // cmixer: put elsewhere meanwhile; count on from there
 				targetTime = frameTime;
 			}
+
+			// cmixer: paused or finished meanwhile. This frame is not played, so it is not the end either.
+			if (threadShouldExit() || !isPlaying->boolValue()) break;
 
 			// A looping sequence must not briefly deactivate blocks at the clamped end point.
 			if (!threadShouldExit() && isPlaying->boolValue()
