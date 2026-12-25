@@ -148,6 +148,8 @@ void Sequence::clearItem()
 
 	tickDeliveryTimer.reset();
 	stopThread(500);
+	sequenceNotifier.cancelPendingUpdate();
+	sequenceNotifier.clearQueue();
 
 	//if(!Engine::mainEngine->isClearing) stopTrigger->trigger();
 	if (Engine::mainEngine != nullptr) Engine::mainEngine->removeEngineListener(this);
@@ -158,6 +160,13 @@ void Sequence::setCurrentTime(double time, bool forceOverPlaying, bool seekMode,
     TimeChange change {};
     {
         const ScopedLock lock(sequenceTimeLock);
+        // The playback thread can still be inside a tick when pause begins.
+        // Drop that tick so it cannot move this sequence after the others froze.
+        // cmixer: only the tick. A listener that seeks when the sequence finishes is on this thread as well.
+        const bool playbackTick = kind == TimeChangeKind::Playback || kind == TimeChangeKind::Loop
+            || (kind == TimeChangeKind::Automatic && !seekMode);
+        if (playbackTick && getCurrentThreadId() == getThreadId() && !audioClockArmed.load(std::memory_order_relaxed))
+            return;
         time = jlimit<double>(0, totalTime->doubleValue(), time);
         if (isPlaying->boolValue() && !forceOverPlaying) return;
         if (kind == TimeChangeKind::Automatic)
@@ -610,14 +619,20 @@ void Sequence::onContainerParameterChangedInternal(Parameter* p)
 	}
 	else if (p == isPlaying)
 	{
+		{
+			const ScopedLock lock(sequenceTimeLock);
+			audioClockArmed.store(false, std::memory_order_relaxed);
+		}
 		signalThreadShouldExit();
 		notify();
-		if (getCurrentThreadId() != getThreadId())
-		{
-			waitForThreadToExit(300);
-		}
 
-		if (isPlaying->boolValue())
+		const bool playing = isPlaying->boolValue();
+		// Joining the clock thread here made every later sequence keep playing
+		// for the duration of the wait, so each pause pushed the tracks further apart.
+		if (playing && getCurrentThreadId() != getThreadId())
+			waitForThreadToExit(300);
+
+		if (playing)
 		{
 			if (playSpeed->doubleValue() > 0.0
 				&& currentTime->doubleValue() >= totalTime->doubleValue())
@@ -647,14 +662,24 @@ void Sequence::onContainerParameterChangedInternal(Parameter* p)
 				followViewRange = viewEndTime->floatValue() - viewStartTime->floatValue();
 				startTickDelivery();
 			}
-			else if (!isThreadRunning()) startThread();
 		}
 
 		// Starting to play is a new anchor: the tick counts from the first frame it sees it.
 		if (tickDriven.load()) publishTransport(isPlaying->boolValue());
 
+		WeakReference<ControllableContainer> safeThis(this);
 		sequenceListeners.call(&SequenceListener::sequencePlayStateChanged, this);
-		sequenceNotifier.addMessage(new SequenceEvent(SequenceEvent::PLAY_STATE_CHANGED, this));
+		if (safeThis == nullptr) return; // cmixer: a listener deleted this sequence
+		if (!isClearing && (Engine::mainEngine == nullptr || !Engine::mainEngine->isClearing))
+			sequenceNotifier.addMessage(new SequenceEvent(SequenceEvent::PLAY_STATE_CHANGED, this));
+
+		// cmixer: a listener may have stopped it again just now. The clock is armed in the tick-driven mode
+		// too, for a hand-over to the thread while it plays; the thread itself must not run beside the tick.
+		if (playing && isPlaying->boolValue())
+		{
+			audioClockArmed.store(true, std::memory_order_relaxed);
+			if (!tickDriven.load() && !isThreadRunning()) startThread();
+		}
 	}
 	else if (p == playSpeed)
 	{
@@ -816,8 +841,12 @@ void Sequence::run()
 				targetTime = frameTime;
 			}
 
+			// cmixer: paused or finished meanwhile. This frame is not played, so it is not the end either.
+			if (threadShouldExit() || !isPlaying->boolValue()) break;
+
 			// A looping sequence must not briefly deactivate blocks at the clamped end point.
-			if (!isSeeking && (!loopParam->boolValue()
+			if (!threadShouldExit() && isPlaying->boolValue()
+				&& !isSeeking && (!loopParam->boolValue()
 				|| (frameTime > 0 && frameTime < totalTime->doubleValue())))
 				setCurrentTime(frameTime);
 
@@ -1399,7 +1428,7 @@ void Sequence::audioDeviceIOCallbackWithContext(const float* const* inputChannel
 {
 	for (int i = 0; i < numOutputChannels; ++i) FloatVectorOperations::clear(outputChannelData[i], numSamples);
 
-	if (isPlaying->boolValue())
+	if (isPlaying->boolValue() && audioClockArmed.load(std::memory_order_relaxed) && sampleRate > 0)
 	{
 		hiResAudioTime += (numSamples / sampleRate) * playSpeed->floatValue();
 	}

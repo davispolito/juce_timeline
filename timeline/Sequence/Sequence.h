@@ -64,6 +64,9 @@ public:
     AudioDeviceManager * currentManager;
     
 	double hiResAudioTime;
+	// False while a play or pause is being applied, so one sequence cannot
+	// keep advancing while the next one is still being stopped or started.
+	std::atomic<bool> audioClockArmed { false };
 
 	double sampleRate;
 
@@ -323,7 +326,7 @@ public:
 	};
 
 	DECLARE_INSPECTACLE_CRITICAL_LISTENER(Sequence, sequence);
-	DECLARE_ASYNC_EVENT(Sequence, Sequence, sequence, ENUM_LIST(EDITING_STATE_CHANGED, PLAY_STATE_CHANGED), EVENT_ITEM_CHECK);
+	DECLARE_ASYNC_EVENT(Sequence, Sequence, sequence, ENUM_LIST(EDITING_STATE_CHANGED, PLAY_STATE_CHANGED), EVENT_NO_CHECK);
 
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Sequence)
 	void deliverTimeChange(const TimeChange&);

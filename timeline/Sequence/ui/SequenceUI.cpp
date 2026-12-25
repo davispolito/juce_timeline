@@ -36,8 +36,11 @@ SequenceUI::SequenceUI(Sequence* sequence) :
 
 SequenceUI::~SequenceUI()
 {
-	item->removeAsyncContainerListener(this);
-	if (!Engine::mainEngine->isClearing && !inspectable.wasObjectDeleted()) item->removeAsyncSequenceListener(this);
+	if (auto* sequence = dynamic_cast<Sequence*>(inspectable.get()))
+	{
+		sequence->removeAsyncContainerListener(this);
+		sequence->removeAsyncSequenceListener(this);
+	}
 }
 
 void SequenceUI::resizedInternalHeader(Rectangle<int>& r)
