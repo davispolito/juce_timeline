@@ -230,7 +230,7 @@ void TimeTriggerManagerUI::timeTriggerFadeDragged(TimeTriggerUI* ttui, TriggerFa
 	const String text = ttui->fadeText(handle == &ttui->fadeInHandle);
 	fadeReadout.setText(text, dontSendNotification);
 	const auto block = getLocalArea(ttui, ttui->flagRect), at = getLocalArea(ttui, handle->getBounds());
-	const int width = fadeReadout.getFont().getStringWidth(text) + 14, height = 16;
+	const int width = juce::GlyphArrangement::getStringWidthInt(fadeReadout.getFont(), text) + 14, height = 16;
 	// Above the block, below it, or, in a low layer, over it beside the handle.
 	const int y = block.getY() >= height + 1 ? block.getY() - height - 1 : block.getBottom() + 1 + height <= getHeight() ? block.getBottom() + 1 : block.getY() + 2;
 	const bool over = y == block.getY() + 2;

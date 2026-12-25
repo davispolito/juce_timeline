@@ -38,7 +38,7 @@ TimeCueUI::TimeCueUI(TimeCue * timeCue) :
 	//setDisableDefaultMouseEvents(true);
 	//removeMouseListener(this);
 
-	setSize(arrowSize + 12 + itemLabel.getFont().getStringWidth(itemLabel.getText()), getHeight());
+	setSize(arrowSize + 12 + juce::GlyphArrangement::getStringWidthInt(itemLabel.getFont(), itemLabel.getText()), getHeight());
 
 	//setSize(10, 20);
 	 
@@ -128,7 +128,7 @@ void TimeCueUI::labelTextChanged(Label * l)
 	{
 		if (l->getText().isEmpty()) itemLabel.setText(this->baseItem->niceName, dontSendNotification); //avoid setting empty names
 		else this->baseItem->setUndoableNiceName(l->getText());
-		setSize(arrowSize + 12 + itemLabel.getFont().getStringWidth(itemLabel.getText()), getHeight());
+		setSize(arrowSize + 12 + juce::GlyphArrangement::getStringWidthInt(itemLabel.getFont(), itemLabel.getText()), getHeight());
 	}
 }
 
@@ -151,5 +151,5 @@ void TimeCueUI::controllableFeedbackUpdateInternal(Controllable * c)
 void TimeCueUI::containerChildAddressChangedAsync(ControllableContainer * cc)
 {
 	itemLabel.setText(item->niceName, dontSendNotification);
-	setSize(arrowSize + 12 + itemLabel.getFont().getStringWidth(itemLabel.getText()), getHeight());
+	setSize(arrowSize + 12 + juce::GlyphArrangement::getStringWidthInt(itemLabel.getFont(), itemLabel.getText()), getHeight());
 }

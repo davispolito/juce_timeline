@@ -434,7 +434,7 @@ bool TimeTriggerUI::hitTest(int x, int y)
 
 void TimeTriggerUI::updateSizeFromName()
 {
-	textWidth = itemLabel.getFont().getStringWidth(itemLabel.getText()) + 12;
+	textWidth = juce::GlyphArrangement::getStringWidthInt(itemLabel.getFont(), itemLabel.getText()) + 12;
 	int newWidth = textWidth + 3;
 	if (item->isSelected)
 	{
