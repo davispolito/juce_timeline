@@ -25,6 +25,7 @@ SequenceLayerManager::SequenceLayerManager(Sequence* _sequence) :
 
 SequenceLayerManager::~SequenceLayerManager()
 {
+	rowsUpdater.cancelPendingUpdate();
 }
 
 void SequenceLayerManager::fileDropped(String file)
@@ -51,10 +52,37 @@ void SequenceLayerManager::tickLayersChanged(const Array<SequenceLayer*>& added)
 	sequence->tickGraphChanged();
 }
 
-void SequenceLayerManager::addItemInternal(SequenceLayer* layer, var) { tickLayersChanged({ layer }); }
-void SequenceLayerManager::addItemsInternal(Array<SequenceLayer*> layers, var) { tickLayersChanged(layers); }
-void SequenceLayerManager::removeItemInternal(SequenceLayer*) { tickLayersChanged({}); }
-void SequenceLayerManager::removeItemsInternal(Array<SequenceLayer*>) { tickLayersChanged({}); }
+void SequenceLayerManager::addItemInternal(SequenceLayer* layer, var) { tickLayersChanged({ layer }); rowsChanged(); }
+void SequenceLayerManager::addItemsInternal(Array<SequenceLayer*> layers, var) { tickLayersChanged(layers); rowsChanged(); }
+void SequenceLayerManager::removeItemInternal(SequenceLayer*) { tickLayersChanged({}); rowsChanged(); }
+void SequenceLayerManager::removeItemsInternal(Array<SequenceLayer*>) { tickLayersChanged({}); rowsChanged(); }
+
+void SequenceLayerManager::rowsChanged()
+{
+	if (sequence == nullptr || sequence->isClearing || isClearing || isCurrentlyLoadingData) return;
+	// Not at once: this is told from the middle of a change of a parameter, and the lists lay their rows out on the next turn.
+	rowsUpdater.triggerAsyncUpdate();
+}
+
+void SequenceLayerManager::RowsUpdater::handleAsyncUpdate()
+{
+	if (manager.sequence == nullptr || manager.sequence->isClearing || manager.isClearing) return;
+	manager.managerNotifier.addMessage(new ManagerEvent(ManagerEvent::NEEDS_UI_UPDATE));
+}
+
+void SequenceLayerManager::setItemIndex(SequenceLayer* layer, int newIndex, bool addToUndo)
+{
+	if (getMoveRowActions != nullptr && layer != nullptr && addToUndo && !UndoMaster::getInstance()->isPerforming
+		&& Engine::mainEngine != nullptr && !Engine::mainEngine->isLoadingFile)
+	{
+		// The host says what a move of this row means for the rows that go with it. An undoable move is one step.
+		const Array<UndoableAction*> actions = getMoveRowActions(layer, newIndex);
+		if (!actions.isEmpty()) UndoMaster::getInstance()->performActions("Move " + layer->niceName, actions);
+		return;
+	}
+
+	BaseManager<SequenceLayer>::setItemIndex(layer, newIndex, addToUndo);
+}
 
 void SequenceLayerManager::createAudioLayerForFile(File f)
 {

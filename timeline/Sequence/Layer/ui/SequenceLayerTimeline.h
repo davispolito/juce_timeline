@@ -39,6 +39,7 @@ public:
 	void handlePaintTimerInternal() override;
 
 	virtual void visibilityChanged() override;
+	void paint(Graphics& g) override;
     virtual void parentSizeChanged() override;
     
     class TimelineNeedle :

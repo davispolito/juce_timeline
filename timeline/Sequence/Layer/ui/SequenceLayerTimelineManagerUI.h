@@ -16,12 +16,23 @@ class SequenceLayerTimelineManagerUI :
 {
 public:
 
+	using Base = BaseManagerUI<SequenceLayerManager, SequenceLayer, SequenceLayerTimeline>;
+
 	SequenceLayerTimelineManagerUI(SequenceLayerManager *_manager);
 	~SequenceLayerTimelineManagerUI();
 
 	SequenceLayerTimeline * createUIForItem(SequenceLayer * layer) override;
 
 	void resized() override;
+
+	// cmixer, tasks/0072: the same rows as the list of names are placed, and the same ones are left out.
+	bool checkFilterForItem(SequenceLayerTimeline* ui) override;
+	void resizedInternalContent(Rectangle<int>& r) override;
+	void componentMovedOrResized(Component& c, bool wasMoved, bool wasResized) override;
+	bool settingContent = false;
+
+	using Base::newMessage;
+	void newMessage(const BaseManager<SequenceLayer>::ManagerEvent& e) override;
 
 	void addSelectableComponentsAndInspectables(Array<Component*>& selectables, Array<Inspectable*>& inspectables) override;
 
