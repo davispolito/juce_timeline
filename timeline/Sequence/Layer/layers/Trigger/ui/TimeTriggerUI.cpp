@@ -48,6 +48,11 @@ void TimeTriggerUI::showAsPoint()
 	updateFadeHandles();
 }
 
+TimeTriggerManager* TimeTriggerUI::getHost() const
+{
+	return item != nullptr ? dynamic_cast<TimeTriggerManager*>(item->parentContainer.get()) : nullptr;
+}
+
 Rectangle<int> TimeTriggerUI::layoutBlock(int x, int bodyWidth, int viewWidth, bool cut)
 {
 	isBlock = true;
@@ -210,6 +215,19 @@ void TimeTriggerUI::showFadeMenu(bool withIn, bool withOut)
 		menu.addSubMenu("Fade out shape", out);
 		menu.addSeparator();
 		menu.addItem(noFades, "Remove fades", item->fades.isUsed());
+
+		// What the host holds in the block (a look) has its own items, with their own actions.
+		if (auto* host = getHost())
+		{
+			PopupMenu hostItems;
+			host->addBlockMenuItems(*item, hostItems);
+			if (hostItems.getNumItems() > 0)
+			{
+				menu.addSeparator();
+				PopupMenu::MenuItemIterator iterator(hostItems);
+				while (iterator.next()) menu.addItem(iterator.getItem());
+			}
+		}
 	}
 	else addFadeItems(menu, withIn);
 	Component::SafePointer<TimeTriggerUI> safe(this);
@@ -326,6 +344,14 @@ void TimeTriggerUI::paintBlock(Graphics& g)
 	{
 		g.setTiledImageFill(ImageCache::getFromMemory(TimelineBinaryData::smallstripe_png, TimelineBinaryData::smallstripe_pngSize), 0, 0, .1f);
 		g.fillRect(flagRect);
+	}
+
+	// A host's part of the body (a look's curves) lies under the fade lines.
+	if (auto* host = getHost())
+	{
+		bodySignature = host->getBlockBodySignature(*item);
+		Graphics::ScopedSaveState hostState(g);
+		if (g.reduceClipRegion(flagRect)) host->paintBlockBody(*item, g, flagRect, pixelsPerSecond);
 	}
 
 	paintFades(g);

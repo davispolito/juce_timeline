@@ -56,6 +56,11 @@ public:
 	static constexpr int fadesFrom = 36;   // pixels: a shorter body has no handles
 	TriggerFadeHandle fadeInHandle, fadeOutHandle;
 	void updateFadeHandles();
+
+	/** The manager this trigger is in, which is also the host of what it holds beyond its actions (TimeTriggerManager's hooks). */
+	TimeTriggerManager* getHost() const;
+	/** What getBlockBodySignature said when the body was last drawn (TimeTriggerManagerUI polls it). */
+	std::uint64_t bodySignature = 0;
 	/** Where a level is drawn. */
 	float yForLevel(double level) const;
 	void paintFades(Graphics& g);
