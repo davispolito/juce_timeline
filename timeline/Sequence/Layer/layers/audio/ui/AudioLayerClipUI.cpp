@@ -41,7 +41,7 @@ class WaveformThumbnailCache : public AudioThumbnailCache
 public:
     WaveformThumbnailCache() : AudioThumbnailCache(maxSavedWaveforms),
         directory(File::getSpecialLocation(File::userApplicationDataDirectory)
-            .getChildFile("Chataigne").getChildFile("Waveforms")) {}
+            .getChildFile("CMiXer").getChildFile("Waveforms")) {}
 
 protected:
     bool loadNewThumb(AudioThumbnailBase& thumb, int64 hash) override
