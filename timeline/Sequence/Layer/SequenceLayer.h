@@ -28,6 +28,15 @@ public:
 
 	virtual void addDefaultContent() {}
 
+	/** How a host draws this row in the two lists of the editor (cmixer, tasks/0072). The plain layer is one row of its own colour
+		that is always shown. A host that groups rows answers here: a row that is folded away is not placed in either list, and a row
+		takes the colour of its group. Message thread. */
+	virtual bool isRowHidden() const { return false; }
+	virtual Colour getRowColor() const;
+
+	/** Tell both lists that the rows were grouped, folded or coloured anew: they lay out again. */
+	void rowLayoutChanged();
+
 	Array<Inspectable *> selectAllItemsBetween(float start, float end);
 	virtual Array<Inspectable*> selectAllItemsBetweenInternal(float start, float end);
 	Array<UndoableAction*> getRemoveAllItemsBetween(float start, float end);

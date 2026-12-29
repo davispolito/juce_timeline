@@ -9,6 +9,7 @@
 */
 
 #pragma once
+#include <functional>
 #include <map>
 #include <set>
 #include <vector>
@@ -28,6 +29,31 @@ public:
 	Sequence* sequence;
 
 	virtual void addTriggerAt(float time, float flagYPos);
+
+	// Host content of a block (cmixer, tasks/0055-cues-in-blocks.md). A host may put something in a block besides its actions;
+	// this is where the UI asks it. Nothing here knows what it is: by default a block has none and every hook does nothing.
+
+	/** One way to start a new block, for the menu of a free place; `path` is the menu and submenus it stands in. */
+	struct BlockStart
+	{
+		StringArray path;
+		std::function<void(TimeTrigger&)> prepare;
+	};
+
+	/** A new block that the host fills in: `prepare` runs on it before it is added, so that the undo of the add holds what it
+		made. It is selected afterwards. Null: as addTriggerAt. */
+	TimeTrigger* addTriggerWith(float time, float flagYPos, const std::function<void(TimeTrigger&)>& prepare);
+	/** What a double-click on a free place makes. */
+	virtual void addTriggerFromDoubleClick(float time, float flagYPos) { addTriggerAt(time, flagYPos); }
+	/** The choices that the menu of a free place offers beside "Add Trigger". */
+	virtual void getBlockStarts(std::vector<BlockStart>& starts) {}
+	/** Items for the menu of a block. They may carry their own action; keep no pointer to the block but a weak one. */
+	virtual void addBlockMenuItems(TimeTrigger& block, PopupMenu& menu) {}
+	/** The host's part of a block's body, drawn after its colour and under its fade lines. `body` is the block's rectangle in
+		`g`'s coordinates. */
+	virtual void paintBlockBody(TimeTrigger& block, Graphics& g, Rectangle<int> body, double pixelsPerSecond) {}
+	/** Differs whenever what paintBlockBody draws differs (polled while the layer shows; 0 for nothing to poll). */
+	virtual std::uint64_t getBlockBodySignature(TimeTrigger& block) { return 0; }
 
 	void addItemInternal(TimeTrigger* t, var data) override;
 	void addItemsInternal(Array<TimeTrigger*> items, var data) override;

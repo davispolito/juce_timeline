@@ -77,11 +77,19 @@ std::uint64_t TimeTriggerManager::getTickEdgeTokenInDispatch() { return tickEdge
 
 void TimeTriggerManager::addTriggerAt(float time, float flagY)
 {
+	addTriggerWith(time, flagY, nullptr);
+}
+
+TimeTrigger* TimeTriggerManager::addTriggerWith(float time, float flagY, const std::function<void(TimeTrigger&)>& prepare)
+{
 	TimeTrigger* t = createItem();
 	t->time->setValue(time);
 	t->flagY->setValue(flagY);
 	t->giveLength(TimeTrigger::newLength);
+	if (prepare != nullptr) prepare(*t);   // before the add: the undoable add keeps the data it has now
 	BaseManager::addItem(t);
+	if (prepare != nullptr) t->selectThis();
+	return t;
 }
 
 void TimeTriggerManager::addItemInternal(TimeTrigger* t, var data)

@@ -31,9 +31,15 @@ SequenceLayerPanel::~SequenceLayerPanel()
 
 }
 
+void SequenceLayerPanel::paint(Graphics & g)
+{
+	bgColor = item->getRowColor(); // a row of a group has the group's colour (cmixer, tasks/0072)
+	BaseItemUI::paint(g);
+}
+
 void SequenceLayerPanel::paintOverChildren(Graphics & g)
 {
-	g.setColour(item->itemColor->getColor());
+	g.setColour(item->getRowColor());
 	g.drawRoundedRectangle(getLocalBounds().reduced(1).toFloat(), 2, 2);
 	BaseItemUI::paintOverChildren(g);
 }

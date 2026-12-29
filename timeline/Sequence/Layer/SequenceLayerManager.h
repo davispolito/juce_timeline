@@ -60,6 +60,36 @@ public:
 
 	SequenceLayer * createItem() override;
 
+	/** Hooks for a host that keeps some rows together (cmixer, tasks/0072). All of them are for the message thread; with none set the
+		manager is the plain one.
+
+		getMoveRowActions: the undoable actions that move `layer` so that it ends at `newIndex` of the flat list (as setItemIndex says),
+		for a group that moves as one or a row that must stay in its group. An empty array: nothing moves (refused, or already there).
+		getAddEntries: what the + of the editor offers besides the layer types: a name, the sub-menu it is listed under, and what it does. */
+	struct AddEntry
+	{
+		String subMenu;
+		String name;
+		std::function<void()> create;
+	};
+
+	std::function<Array<UndoableAction*>(SequenceLayer*, int newIndex)> getMoveRowActions;
+	std::function<Array<AddEntry>()> getAddEntries;
+
+	void setItemIndex(SequenceLayer* layer, int newIndex, bool addToUndo = true) override;
+
+	/** Both lists lay their rows out anew (queued: they hear it on the message thread). */
+	void rowsChanged();
+
+	class RowsUpdater : public AsyncUpdater
+	{
+	public:
+		RowsUpdater(SequenceLayerManager& m) : manager(m) {}
+		void handleAsyncUpdate() override;
+		SequenceLayerManager& manager;
+	};
+	RowsUpdater rowsUpdater { *this };
+
 	// Tick-driven sequences: the Sequence publishes its layers' lists anew when a layer comes or goes.
 	void addItemInternal(SequenceLayer* layer, var data) override;
 	void addItemsInternal(Array<SequenceLayer*> layers, var data) override;

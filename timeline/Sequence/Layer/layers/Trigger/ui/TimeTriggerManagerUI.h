@@ -14,7 +14,8 @@ class TimeTriggerManagerUI :
 	public BaseManagerUI<TimeTriggerManager, TimeTrigger, TimeTriggerUI>,
 	public TimeTriggerUI::TimeTriggerUIListener,
 	public InspectableSelectionManager::Listener,
-	public InspectableSelector::SelectorListener
+	public InspectableSelector::SelectorListener,
+	private Timer
 {
 public:
 	TimeTriggerManagerUI(TriggerLayerTimeline * timeline, TimeTriggerManager * manager);
@@ -41,6 +42,9 @@ public:
 	void mouseDown(const MouseEvent &e) override;
 	void mouseDoubleClick(const MouseEvent &e) override;
 
+	using BaseManagerUI<TimeTriggerManager, TimeTrigger, TimeTriggerUI>::showMenuAndAddItem;
+	/** The menu of a free place: "Add Trigger", and what the host offers to start a block with (TimeTriggerManager::getBlockStarts). */
+	void showMenuAndAddItem(bool isFromAddButton, Point<int> mouseDownPos, std::function<void(TimeTrigger*)> callback) override;
 	void addItemFromMenu(bool, Point<int> mouseDownPos) override;
 	void addItemFromMenu(TimeTrigger* t, bool, Point<int> mouseDownPos) override;
 	void addItemUIInternal(TimeTriggerUI * ttui) override;
@@ -56,4 +60,7 @@ public:
 
 
 	void selectionEnded(Array<Component *> selectedComponents) override;
+
+private:
+	void timerCallback() override;
 };

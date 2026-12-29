@@ -77,6 +77,16 @@ Array<UndoableAction*> SequenceLayer::getRemoveTimespanInternal(float start, flo
 	return Array<UndoableAction*>();
 }
 
+Colour SequenceLayer::getRowColor() const
+{
+	return itemColor->getColor();
+}
+
+void SequenceLayer::rowLayoutChanged()
+{
+	if (sequence != nullptr && !sequence->isClearing && sequence->layerManager != nullptr) sequence->layerManager->rowsChanged();
+}
+
 SequenceLayerPanel * SequenceLayer::getPanel()
 {
 	return new SequenceLayerPanel(this);

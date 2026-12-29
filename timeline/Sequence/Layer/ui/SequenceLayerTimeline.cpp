@@ -115,6 +115,12 @@ void SequenceLayerTimeline::handlePaintTimerInternal()
 	updateNeedlePosition();
 }
 
+void SequenceLayerTimeline::paint(Graphics& g)
+{
+	bgColor = item->getRowColor(); // a row of a group has the group's colour (cmixer, tasks/0072)
+	BaseItemMinimalUI::paint(g);
+}
+
 void SequenceLayerTimeline::visibilityChanged()
 {
 	if (!isVisible()) return;

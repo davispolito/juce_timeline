@@ -33,12 +33,28 @@ TimeTriggerManagerUI::TimeTriggerManagerUI(TriggerLayerTimeline * _timeline, Tim
 
 	resizeOnChildBoundsChanged = false;
 	addExistingItems();
+
+	startTimer(200);   // what a host draws in its blocks, when that changes by itself
 }
 
 TimeTriggerManagerUI::~TimeTriggerManagerUI()
 {
+	stopTimer();
 	manager->selectionManager->removeSelectionListener(this);
 	if (InspectableSelector::getInstanceWithoutCreating()) InspectableSelector::getInstance()->removeSelectorListener(this);
+}
+
+void TimeTriggerManagerUI::timerCallback()
+{
+	if (!isShowing()) return;
+	for (auto& ttui : itemsUI)
+	{
+		if (ttui->inspectable.wasObjectDeleted() || !ttui->isBlock) continue;
+		const auto signature = manager->getBlockBodySignature(*ttui->item);
+		if (signature == ttui->bodySignature) continue;
+		ttui->bodySignature = signature;
+		ttui->repaint();
+	}
 }
 
 void TimeTriggerManagerUI::setMiniMode(bool value)
@@ -138,7 +154,74 @@ void TimeTriggerManagerUI::mouseDoubleClick(const MouseEvent & e)
 	if (manager->managerFactory != nullptr && manager->managerFactory->defs.size() > 1) return;
 
 	float time = timeline->getTimeForX(getMouseXYRelative().x);
-	manager->addTriggerAt(time, getMouseXYRelative().y*1.f / getHeight());
+	manager->addTriggerFromDoubleClick(time, getMouseXYRelative().y*1.f / getHeight());
+}
+
+void TimeTriggerManagerUI::showMenuAndAddItem(bool isFromAddButton, Point<int> mouseDownPos, std::function<void(TimeTrigger*)> callback)
+{
+	std::vector<TimeTriggerManager::BlockStart> starts;
+	if (!isFromAddButton && !miniMode && manager->managerFactory == nullptr) manager->getBlockStarts(starts);
+	if (starts.empty())
+	{
+		BaseManagerUI::showMenuAndAddItem(isFromAddButton, mouseDownPos, callback);
+		return;
+	}
+
+	Component::SafePointer<TimeTriggerManagerUI> safe(this);
+	const float time = timeline->getTimeForX(mouseDownPos.x);
+	const float flagY = mouseDownPos.y * 1.f / jmax(1, getHeight());
+
+	// The host's starts, in submenus by the names of their paths; the top level of a path is the first name.
+	PopupMenu menu;
+	menu.addItem(1, addItemText);
+	addMenuExtraItems(menu, 2);
+	menu.addSeparator();
+
+	struct Node { std::vector<String> names; std::vector<std::unique_ptr<Node>> kids; int start = -1; };
+	Node root;
+	for (size_t i = 0; i < starts.size(); ++i)
+	{
+		Node* at = &root;
+		for (auto& name : starts[i].path)
+		{
+			Node* next = nullptr;
+			for (size_t k = 0; k < at->names.size(); ++k) if (at->names[k] == name) next = at->kids[k].get();
+			if (next == nullptr) { at->names.push_back(name); at->kids.push_back(std::make_unique<Node>()); next = at->kids.back().get(); }
+			at = next;
+		}
+		at->start = (int)i;
+	}
+	auto shared = std::make_shared<std::vector<TimeTriggerManager::BlockStart>>(starts);
+	std::function<void(PopupMenu&, const Node&)> fill = [&](PopupMenu& into, const Node& node)
+	{
+		for (size_t k = 0; k < node.names.size(); ++k)
+		{
+			const Node& child = *node.kids[k];
+			if (child.kids.empty() && child.start >= 0)
+			{
+				const int index = child.start;
+				into.addItem(node.names[k], [safe, shared, index, time, flagY]
+				{
+					if (safe == nullptr) return;
+					safe->manager->addTriggerWith(time, flagY, (*shared)[(size_t)index].prepare);
+				});
+			}
+			else
+			{
+				PopupMenu sub;
+				fill(sub, child);
+				into.addSubMenu(node.names[k], sub);
+			}
+		}
+	};
+	fill(menu, root);
+
+	menu.showMenuAsync(PopupMenu::Options(), [safe, mouseDownPos](int result)
+	{
+		if (safe == nullptr || result <= 0) return;   // the host's items have their own actions
+		if (result == 1) safe->addItemFromMenu(false, mouseDownPos);
+		else safe->handleMenuExtraItemsResult(result, 2);
+	});
 }
 
 void TimeTriggerManagerUI::addItemFromMenu(bool isFromAddButton, Point<int> mouseDownPos)

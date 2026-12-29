@@ -20,6 +20,7 @@ public:
 	std::unique_ptr<BoolToggleUI> lockUI;
 	std::unique_ptr<BoolToggleUI> miniModeUI;
 
+	void paint(Graphics &g) override;
 	void paintOverChildren(Graphics &g) override;
 	void resized() override;
 	void resizedInternalHeader(Rectangle<int> &r) override;
